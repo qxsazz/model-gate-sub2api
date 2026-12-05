@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
@@ -56,6 +57,11 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	recoveryCtx := s.withOpenAIProfitControlGate(ctx, groupID)
 	recoveryAllowed := !s.checkChannelPricingRestriction(ctx, groupID, requestedModel)
 	diag := ModelAvailabilityDiagnosis{}
+	var earliestRecovery time.Duration
+	// A supporting account with no persisted cooldown is waiting on a runtime
+	// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
+	// the pool-level hint must be omitted rather than inflated by a cooling peer.
+	hasUncooledCandidate := false
 	for i := range accounts {
 		diag.HasAccountsInPool = true
 		if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
@@ -65,13 +71,27 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		// (openai_account_scheduler.isAccountRequestCompatible): empty
 		// model_mapping accepts everything; otherwise the explicit / wildcard
 		// mapping must match.
-		if accounts[i].IsModelSupported(requestedModel) {
-			diag.HasModelSupport = true
-			vetoed, _ := openAIProfitControlVetoReason(recoveryCtx, &accounts[i])
-			if accountCanRecoverCapacity(&accounts[i]) && !vetoed && recoveryAllowed {
-				diag.RecoveryAccountIDs = append(diag.RecoveryAccountIDs, accounts[i].ID)
+		account := &accounts[i]
+		if !account.IsModelSupported(requestedModel) {
+			continue
+		}
+		diag.HasModelSupport = true
+		vetoed, _ := openAIProfitControlVetoReason(recoveryCtx, account)
+		if !recoveryAllowed || !accountCanRecoverCapacity(account) || vetoed {
+			continue
+		}
+		diag.RecoveryAccountIDs = append(diag.RecoveryAccountIDs, account.ID)
+		if remaining := accountCooldownRemaining(ctx, account, requestedModel); remaining > 0 {
+			if earliestRecovery == 0 || remaining < earliestRecovery {
+				earliestRecovery = remaining
 			}
+		} else {
+			hasUncooledCandidate = true
 		}
 	}
+	if hasUncooledCandidate {
+		earliestRecovery = 0
+	}
+	diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
 	return diag
 }
