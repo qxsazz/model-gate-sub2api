@@ -27,6 +27,11 @@ type ModelAvailabilityDiagnosis struct {
 	// HasRetiredSubscriptionModel records a ChatGPT upstream blocked by model
 	// retirement, so an unsupported request can include migration guidance.
 	HasRetiredSubscriptionModel bool
+	// RetryAfterSeconds is the shortest known cooldown among recoverable
+	// accounts, rounded up and capped by gateway.retry_after_max_seconds. Zero
+	// means no recovery time could be determined, in which case handlers must
+	// omit the Retry-After header rather than guess.
+	RetryAfterSeconds int
 }
 
 // ModelAvailabilityDiagnoser is implemented by gateway services that can
@@ -46,7 +51,9 @@ type ModelAvailabilityDiagnoser interface {
 // by persistent configuration and returns whether the requested model is
 // configured to be served by any of them. The dedicated repository query
 // bypasses scheduler snapshots and deliberately ignores transient rate-limit,
-// overload, temporary-unschedulable, expiry, quota, and runtime-block state.
+// overload, temporary-unschedulable, expiry, quota, and runtime-block state when
+// deciding persistent eligibility; those transient cooldowns are instead
+// reported as the earliest recovery time callers can turn into Retry-After.
 //
 // Safe to call on the error path: returns {true,true} on any internal failure
 // or when the inputs preclude meaningful diagnosis (empty model, etc.), so
@@ -105,18 +112,37 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 	recoveryCtx := s.withGatewayProfitControlGate(ctx, groupID)
 	recoveryAllowed := !s.checkChannelPricingRestriction(ctx, groupID, requestedModel)
 	diag := ModelAvailabilityDiagnosis{}
+	var earliestRecovery time.Duration
+	// A supporting account with no persisted cooldown is waiting on a runtime
+	// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
+	// the pool-level hint must be omitted rather than inflated by a cooling peer.
+	hasUncooledCandidate := false
 	for i := range accounts {
 		if useMixed && accounts[i].Platform == PlatformAntigravity && !accounts[i].IsMixedSchedulingEnabled() {
 			continue
 		}
 		diag.HasAccountsInPool = true
-		if s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel) {
-			diag.HasModelSupport = true
-			if accountCanRecoverCapacity(&accounts[i]) && s.isGatewayAccountProfitEligible(recoveryCtx, &accounts[i]) && recoveryAllowed {
-				diag.RecoveryAccountIDs = append(diag.RecoveryAccountIDs, accounts[i].ID)
+		account := &accounts[i]
+		if !s.isModelSupportedByAccountWithContext(ctx, account, requestedModel) {
+			continue
+		}
+		diag.HasModelSupport = true
+		if !recoveryAllowed || !accountCanRecoverCapacity(account) || !s.isGatewayAccountProfitEligible(recoveryCtx, account) {
+			continue
+		}
+		diag.RecoveryAccountIDs = append(diag.RecoveryAccountIDs, account.ID)
+		if remaining := accountCooldownRemaining(ctx, account, requestedModel); remaining > 0 {
+			if earliestRecovery == 0 || remaining < earliestRecovery {
+				earliestRecovery = remaining
 			}
+		} else {
+			hasUncooledCandidate = true
 		}
 	}
+	if hasUncooledCandidate {
+		earliestRecovery = 0
+	}
+	diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
 	return diag
 }
 
@@ -126,4 +152,30 @@ func accountCanRecoverCapacity(a *Account) bool {
 	return a != nil && a.IsActive() && a.Schedulable &&
 		(!a.AutoPauseOnExpired || a.ExpiresAt == nil || time.Now().Before(*a.ExpiresAt)) &&
 		(!a.SupportsAccountQuota() || !a.IsQuotaExceeded())
+}
+
+// accountCooldownRemaining reports how long an account stays unschedulable
+// because of persisted cooldown state: account-level rate limit, overload, or
+// temporary unschedulability windows plus per-model rate limits. Returns 0 when
+// the account is not cooling down. When several windows overlap, the latest
+// end wins because the account becomes schedulable only after all of them.
+func accountCooldownRemaining(ctx context.Context, account *Account, requestedModel string) time.Duration {
+	if account == nil {
+		return 0
+	}
+	remaining := account.GetModelRateLimitRemainingTimeWithContext(ctx, requestedModel)
+	now := time.Now()
+	for _, until := range []*time.Time{
+		account.RateLimitResetAt,
+		account.OverloadUntil,
+		account.TempUnschedulableUntil,
+	} {
+		if until == nil {
+			continue
+		}
+		if wait := until.Sub(now); wait > remaining {
+			remaining = wait
+		}
+	}
+	return remaining
 }
