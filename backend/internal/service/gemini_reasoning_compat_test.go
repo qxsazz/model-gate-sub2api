@@ -169,11 +169,9 @@ func TestClaudeThinkingReplayRequiresGeminiSignature(t *testing.T) {
 	require.True(t, ok)
 	parts, ok := content["parts"].([]any)
 	require.True(t, ok)
-	require.Len(t, parts, 2)
-	require.Equal(t, map[string]any{
-		"text": "signed", "thought": true, "thoughtSignature": "sig-1",
-	}, parts[0])
-	require.Equal(t, map[string]any{"text": "answer"}, parts[1])
+	require.Len(t, parts, 1)
+	// Keep the signed state on the answer without replaying private thought text.
+	require.Equal(t, map[string]any{"text": "answer", "thoughtSignature": "sig-1"}, parts[0])
 }
 
 func TestGeminiThinkingRequestConfigurationAcrossModelGenerations(t *testing.T) {

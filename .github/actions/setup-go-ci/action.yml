@@ -22,7 +22,7 @@ runs:
       run: |
         set -eu
         version=$(go env GOVERSION)
-        test "$version" = go1.27.4
+        test "$version" = go1.27.5
         echo "Using $version"
         echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
         echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"

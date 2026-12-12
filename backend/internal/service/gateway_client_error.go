@@ -41,6 +41,8 @@ var gatewayClientHints = map[string]gatewayClientHint{
 	"rate":           {"请求过于频繁", "当前请求频率或并发已达限制。请暂停批量请求、减少同时进行的任务，等待片刻后发送“继续”或重新发送上一条请求。"},
 	"upstream_rate":  {"上游请求受限", "上游服务暂时限流。请减少同时进行的任务，等待片刻后发送“继续”或重新发送上一条请求；持续失败请联系管理员。"},
 	"expired":        {"账户或套餐已到期", "当前账户、套餐或 API Key 已到期。请检查有效期，续订或更新 API Key 后重新发送上一条请求；无法处理请联系管理员。"},
+	"continuation":   {"无法续接对话", "当前分组无法续接此对话。请移除 previous_response_id 并重新发送完整对话。"},
+	"compact_route":  {"不支持上下文压缩", "当前分组不支持 /responses/compact，请切换到支持该接口的模型和分组。"},
 	"model":          {"模型不可用", "当前模型不可用或不受此入口支持。请核对客户端模型名称，切换到当前分组支持的模型和对应接口后重试；仍失败请联系管理员。"},
 	"route":          {"接口不存在", "当前请求接口不存在。请检查客户端的服务地址、接口路径和接口类型，修正后重新发送上一条请求；仍失败请联系管理员。"},
 	"feature":        {"接口不支持", "当前分组不支持此接口或功能。请切换到支持该功能的分组或模型，或关闭该功能后重试；需要开通支持请联系管理员。"},
@@ -295,6 +297,16 @@ func RewriteGatewayClientError(c *gin.Context, payload []byte, status int, event
 			category = "busy"
 		default:
 			category = "unknown"
+		}
+	}
+	// Preserve actionable protocol hints without exposing the requested model or upstream text.
+	if n == 400 && (category == "model" || category == "parameter") {
+		switch {
+		case strings.HasPrefix(original, "previous_response_id belongs to a response owned by a different account"),
+			strings.HasSuffix(original, "; resend the full conversation without previous_response_id"):
+			category = "continuation"
+		case strings.HasSuffix(original, "has no OpenAI-compatible account in this composite group to support /responses/compact"):
+			category = "compact_route"
 		}
 	}
 	hint := gatewayClientHints[category]

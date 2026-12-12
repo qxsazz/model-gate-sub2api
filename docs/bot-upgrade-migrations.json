@@ -1,7 +1,7 @@
 {
-  "production_commit": "a723baa628fe2a3938bb7fb2056cbcd255350fb3",
-  "existing_sql_files_unchanged": 328,
-  "total_sql_files": 335,
+  "production_commit": "bd0bf4cc49546049b8f7e19368d8e19cd10f28ee",
+  "existing_sql_files_unchanged": 335,
+  "total_sql_files": 336,
   "migrations": [
     {
       "filename": "001_init.sql",
@@ -1807,6 +1807,12 @@
       "existing_in_production": true
     },
     {
+      "filename": "243_ollama_cloud_channel_monitor_provider.sql",
+      "sha256": "71bbc7247112b678a35bfd10b21cbbe8f1e28bfd5053ebe9d723f268fc312a9e",
+      "runner_checksum": "6d5c11e66f256cda8bd9faa0ae57cf30f06f62beb9341490a54e81e93c81cf5c",
+      "existing_in_production": false
+    },
+    {
       "filename": "243_vip_admin_reward_claim.sql",
       "sha256": "544aeb5c64ffa73328cb51316670397695cfe449c5622fbf284c94a1d3327967",
       "runner_checksum": "15291143c73832a9d3633d6d0f783bf3a08a186edf9443974c770d07c6585b36",
@@ -2002,43 +2008,43 @@
       "filename": "264_admin_recharge_principal.sql",
       "sha256": "257bcdcdddc52487a1bc200ede62770bf786bdd75815588dd79f52b06d515eb6",
       "runner_checksum": "9b590094dd04ee0b86403c7b5f0b106e34fe25edb48197c9e072e629f7188687",
-      "existing_in_production": false
+      "existing_in_production": true
     },
     {
       "filename": "265_webchat_sessions.sql",
       "sha256": "5c16e20ddce421452203fff0a431bb5b6f3ea84f6c41cac6f323c378e57a3836",
       "runner_checksum": "83059259773ff0618905b3a26b770393e2a26eab9d7d93ab09f27ce5aadbbd9f",
-      "existing_in_production": false
+      "existing_in_production": true
     },
     {
       "filename": "266_webchat_attachments.sql",
       "sha256": "20cee06d2a28889743dfa6e5f529cda7beac675e70be151dc31120ef6d71c256",
       "runner_checksum": "e30430176c5644c6b4bc845cdfea48aa168588e880c38c51491273a2a717839c",
-      "existing_in_production": false
+      "existing_in_production": true
     },
     {
       "filename": "267_checkin_credit_expiry.sql",
       "sha256": "0e507da788eb7c49b8b89e3548145d1a40e4f5179c57e3b805ce683b042f3fed",
       "runner_checksum": "4a42015bf07301c99185b5978d670e4c2df68880f0186e4a342113afffe3c7f4",
-      "existing_in_production": false
+      "existing_in_production": true
     },
     {
       "filename": "268_staging_admin_checkin.sql",
       "sha256": "1039375c225e9accf672bdfbd5a3581349e3e97a39711d0bc1c92aaa151f0d55",
       "runner_checksum": "915f9091a444afe76ade9fbcc7e49825f7126ff78f80aa4551f21c91a8a66b9c",
-      "existing_in_production": false
+      "existing_in_production": true
     },
     {
       "filename": "269_monthly_checkin_credit.sql",
       "sha256": "3b9c4beda34c6370d91d3631904f6621cf02d0b189de94497036c8ef0bdc2e0c",
       "runner_checksum": "dd9bc7fee24c64458a96ee7cfaa22f69982060a46f7e0f32e6d2d2f3d5f78e4d",
-      "existing_in_production": false
+      "existing_in_production": true
     },
     {
       "filename": "270_checkin_wallet_operation_time.sql",
       "sha256": "1e50c3a7a58dcbb8dcc137ec10bab05dde75d5934bc3929cb987b005c7b03557",
       "runner_checksum": "ee07767adcb7c04ed3a25e25f33fdc2e1a4be203c7c5923d96a215fc0853008b",
-      "existing_in_production": false
+      "existing_in_production": true
     }
   ]
 }

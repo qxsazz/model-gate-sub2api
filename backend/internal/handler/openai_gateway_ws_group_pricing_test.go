@@ -96,6 +96,16 @@ func newWSGroupPricingAPIKeyService(repo *wsGroupPricingAPIKeyRepoStub) *service
 	return service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, &config.Config{})
 }
 
+// Exercise ModelGate's per-turn auth refresh even in transport-only fixtures.
+func newWSTurnTestKeyService(key *service.APIKey) *service.APIKeyService {
+	key.Key = wsGroupPricingKey
+	key.Status = service.StatusActive
+	key.UserID = key.User.ID
+	key.User.Concurrency = 1
+	key.Group.Hydrated = true
+	return newWSGroupPricingAPIKeyService(&wsGroupPricingAPIKeyRepoStub{apiKey: *key, group: *key.Group})
+}
+
 func TestOpenAIResponsesWebSocket_GroupRateChangeAppliesToNextTurn(t *testing.T) {
 	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
 		t.Run(mode, func(t *testing.T) {

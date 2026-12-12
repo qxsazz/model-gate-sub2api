@@ -43,8 +43,3 @@ func applyModelGateGeminiThinkingIntent(body, claudeBody []byte, model string) [
 	}
 	return out
 }
-
-func hasGeminiHistorySignature(block map[string]any) bool {
-	signature, _ := block["signature"].(string)
-	return strings.TrimSpace(signature) != ""
-}
