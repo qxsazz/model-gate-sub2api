@@ -2663,6 +2663,13 @@ func (h *OpenAIGatewayHandler) refreshWSTurnKey(ctx context.Context, previous *s
 		return nil, service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "authorization temporarily unavailable; please reconnect", err)
 	}
 	groupChanged := key != nil && ((key.GroupID == nil) != (previous.GroupID == nil) || (key.GroupID != nil && previous.GroupID != nil && *key.GroupID != *previous.GroupID))
+	// Pricing can refresh in place, but the upstream and subscription were
+	// selected at handshake time and cannot follow a change of billing mode.
+	if key != nil && previous.Group != nil && key.Group != nil {
+		groupChanged = groupChanged || key.Group.ID != previous.Group.ID ||
+			key.Group.Platform != previous.Group.Platform ||
+			key.Group.IsSubscriptionType() != previous.Group.IsSubscriptionType()
+	}
 	if key == nil || key.User == nil || groupChanged ||
 		!key.IsActive() || key.IsExpired() || key.IsQuotaExhausted() || !key.User.IsActive() ||
 		(key.GroupID != nil && key.Group == nil) || (key.Group != nil && (key.Group.Status != service.StatusActive ||

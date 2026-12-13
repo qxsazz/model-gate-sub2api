@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"strings"
-	"time"
 )
 
 // DiagnoseModelAvailabilityForPlatform reports whether the requested model
@@ -63,7 +62,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	if groupID != nil {
 		key.groupID = *groupID
 	}
-	return s.modelAvailabilityDiagCache.getOrLoad(key, func() (ModelAvailabilityDiagnosis, bool) {
+	snapshot := s.modelAvailabilityDiagCache.getOrLoad(key, func() (availabilitySnapshot, bool) {
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
 			ctx,
 			queryGroupID,
@@ -75,17 +74,10 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			// not want a transient lookup failure to flip into 404
 			// model_not_found. Do not cache the failure: the next request
 			// retries.
-			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}, false
+			return availabilitySnapshot{ModelAvailabilityDiagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}}, false
 		}
 
-		recoveryCtx := s.withOpenAIProfitControlGate(ctx, groupID)
-		recoveryAllowed := !s.checkChannelPricingRestriction(ctx, groupID, requestedModel)
-		diag := ModelAvailabilityDiagnosis{}
-		var earliestRecovery time.Duration
-		// A supporting account with no persisted cooldown is waiting on a runtime
-		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
-		// the pool-level hint must be omitted rather than inflated by a cooling peer.
-		hasUncooledCandidate := false
+		var diag availabilitySnapshot
 		for i := range accounts {
 			diag.HasAccountsInPool = true
 			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
@@ -98,26 +90,13 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 				supported = accounts[i].IsModelSupported(requestedModel)
 			}
 			if supported {
-				account := &accounts[i]
-				diag.HasModelSupport = true
-				vetoed, _ := openAIProfitControlVetoReason(recoveryCtx, account)
-				if !recoveryAllowed || !accountCanRecoverCapacity(account) || vetoed {
-					continue
-				}
-				diag.RecoveryAccountIDs = append(diag.RecoveryAccountIDs, account.ID)
-				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
-					if earliestRecovery == 0 || remaining < earliestRecovery {
-						earliestRecovery = remaining
-					}
-				} else {
-					hasUncooledCandidate = true
-				}
+				diag.addSupported(ctx, &accounts[i], requestedModel)
 			}
 		}
-		if hasUncooledCandidate {
-			earliestRecovery = 0
-		}
-		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
 		return diag, true
 	})
+	if len(snapshot.candidates) == 0 || s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
+		return snapshot.ModelAvailabilityDiagnosis
+	}
+	return snapshot.forRequest(s.withOpenAIProfitControlGate(ctx, groupID), DownstreamRetryAfterMaxSeconds(s.cfg))
 }

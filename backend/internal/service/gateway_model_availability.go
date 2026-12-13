@@ -122,23 +122,16 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 	if groupID != nil {
 		key.groupID = *groupID
 	}
-	return s.modelAvailabilityDiagCache.getOrLoad(key, func() (ModelAvailabilityDiagnosis, bool) {
+	snapshot := s.modelAvailabilityDiagCache.getOrLoad(key, func() (availabilitySnapshot, bool) {
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, platforms, includeGrouped)
 		if err != nil {
 			// Conservative fallback: pretend everything is fine so the caller
 			// returns 503 (we don't want to flip to 404 just because a lookup
 			// hiccup'd). Do not cache the failure: the next request retries.
-			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}, false
+			return availabilitySnapshot{ModelAvailabilityDiagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}}, false
 		}
 
-		recoveryCtx := s.withGatewayProfitControlGate(ctx, groupID)
-		recoveryAllowed := !s.checkChannelPricingRestriction(ctx, groupID, requestedModel)
-		diag := ModelAvailabilityDiagnosis{}
-		var earliestRecovery time.Duration
-		// A supporting account with no persisted cooldown is waiting on a runtime
-		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
-		// the pool-level hint must be omitted rather than inflated by a cooling peer.
-		hasUncooledCandidate := false
+		var diag availabilitySnapshot
 		for i := range accounts {
 			if useMixed && accounts[i].Platform == PlatformAntigravity && !accounts[i].IsMixedSchedulingEnabled() {
 				continue
@@ -154,27 +147,15 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 				supported = s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel)
 			}
 			if supported {
-				account := &accounts[i]
-				diag.HasModelSupport = true
-				if !recoveryAllowed || !accountCanRecoverCapacity(account) || !s.isGatewayAccountProfitEligible(recoveryCtx, account) {
-					continue
-				}
-				diag.RecoveryAccountIDs = append(diag.RecoveryAccountIDs, account.ID)
-				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
-					if earliestRecovery == 0 || remaining < earliestRecovery {
-						earliestRecovery = remaining
-					}
-				} else {
-					hasUncooledCandidate = true
-				}
+				diag.addSupported(ctx, &accounts[i], requestedModel)
 			}
 		}
-		if hasUncooledCandidate {
-			earliestRecovery = 0
-		}
-		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
 		return diag, true
 	})
+	if len(snapshot.candidates) == 0 || s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
+		return snapshot.ModelAvailabilityDiagnosis
+	}
+	return snapshot.forRequest(s.withGatewayProfitControlGate(ctx, groupID), DownstreamRetryAfterMaxSeconds(s.cfg))
 }
 
 // Authentication failures and depleted quotas must not be treated as capacity

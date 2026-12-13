@@ -300,3 +300,25 @@ func TestOpenAIWSTurnBillingAPIKeysKeepPreviousTurnUntilItIsRecorded(t *testing.
 	require.Same(t, conn, keys.forTurn(2, conn), "only the current and previous turn are kept")
 	require.Len(t, keys.keys, 2)
 }
+
+func TestOpenAIResponsesWebSocket_GroupModeChangeRequiresReconnect(t *testing.T) {
+	for name, change := range map[string]func(*service.Group){
+		"platform":     func(g *service.Group) { g.Platform = service.PlatformAnthropic },
+		"subscription": func(g *service.Group) { g.SubscriptionType = service.SubscriptionTypeSubscription },
+	} {
+		for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				repo := newWSGroupPricingAPIKeyRepoStub(3)
+				keys := newWSGroupPricingAPIKeyService(repo)
+				runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+					firstPayload: wsGroupPricingFirst, secondPayload: wsGroupPricingSecond,
+					ingressMode: mode, apiKeyService: keys, apiKeyCredential: wsGroupPricingKey,
+					afterFirstUpstreamRequest: func(*service.ChannelService) error {
+						return repo.adminUpdate(keys, func(_ *service.APIKey, group *service.Group) { change(group) })
+					},
+					secondTurnCloseExpected: true, closeStatus: coderws.StatusPolicyViolation, closeReason: "permissions changed",
+				})
+			})
+		}
+	}
+}

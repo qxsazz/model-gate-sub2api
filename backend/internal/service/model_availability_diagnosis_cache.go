@@ -14,7 +14,7 @@ import (
 const (
 	// defaultModelAvailabilityDiagnosisCacheTTL bounds how stale a cached
 	// "no available accounts" diagnosis may be. The diagnosis is read-only and
-	// only chooses between 404 and 503, so a short TTL is safe: it keeps a
+	// also supplies recovery candidates. A short TTL keeps a
 	// client retry storm from issuing one accounts-table query per request
 	// (#5010) while a configuration fix becomes visible again within seconds.
 	defaultModelAvailabilityDiagnosisCacheTTL = 5 * time.Second
@@ -49,8 +49,57 @@ func (k modelAvailabilityDiagnosisCacheKey) singleflightKey() string {
 	}, "|")
 }
 
+// Cache only pool facts. A user's rate, profit threshold and channel restrictions
+// must be evaluated after both a cache hit and a shared singleflight result.
+type availabilitySnapshot struct {
+	ModelAvailabilityDiagnosis
+	candidates []recoveryCandidate
+}
+
+type recoveryCandidate struct {
+	id      int64
+	rate    *float64
+	readyAt time.Time
+}
+
+func (s *availabilitySnapshot) addSupported(ctx context.Context, account *Account, model string) {
+	s.HasModelSupport = true
+	if !accountCanRecoverCapacity(account) {
+		return
+	}
+	c := recoveryCandidate{id: account.ID}
+	if account.RateMultiplier != nil {
+		rate := *account.RateMultiplier
+		c.rate = &rate
+	}
+	if delay := accountCooldownRemaining(ctx, account, model); delay > 0 {
+		c.readyAt = time.Now().Add(delay)
+	}
+	s.candidates = append(s.candidates, c)
+}
+
+func (s availabilitySnapshot) forRequest(ctx context.Context, maxSeconds int) ModelAvailabilityDiagnosis {
+	diag := s.ModelAvailabilityDiagnosis
+	now := time.Now()
+	var earliest time.Time
+	for _, candidate := range s.candidates {
+		if vetoed, _ := openAIProfitControlVetoReason(ctx, &Account{RateMultiplier: candidate.rate}); vetoed {
+			continue
+		}
+		// A candidate without a cooldown makes the pool's retry time unknown.
+		if len(diag.RecoveryAccountIDs) == 0 || candidate.readyAt.Before(earliest) {
+			earliest = candidate.readyAt
+		}
+		diag.RecoveryAccountIDs = append(diag.RecoveryAccountIDs, candidate.id)
+	}
+	if earliest.After(now) {
+		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliest.Sub(now), maxSeconds)
+	}
+	return diag
+}
+
 type modelAvailabilityDiagnosisCacheEntry struct {
-	diagnosis ModelAvailabilityDiagnosis
+	diagnosis availabilitySnapshot
 	expiresAt time.Time
 }
 
@@ -71,10 +120,10 @@ type modelAvailabilityDiagnosisCache struct {
 // the next request retries the database.
 func (c *modelAvailabilityDiagnosisCache) getOrLoad(
 	key modelAvailabilityDiagnosisCacheKey,
-	load func() (ModelAvailabilityDiagnosis, bool),
-) ModelAvailabilityDiagnosis {
+	load func() (availabilitySnapshot, bool),
+) availabilitySnapshot {
 	if load == nil {
-		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
+		return availabilitySnapshot{ModelAvailabilityDiagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}}
 	}
 	if c == nil {
 		diagnosis, _ := load()
@@ -94,28 +143,28 @@ func (c *modelAvailabilityDiagnosisCache) getOrLoad(
 		}
 		return diagnosis, nil
 	})
-	if diagnosis, ok := value.(ModelAvailabilityDiagnosis); ok {
+	if diagnosis, ok := value.(availabilitySnapshot); ok {
 		return diagnosis
 	}
 	diagnosis, _ := load()
 	return diagnosis
 }
 
-func (c *modelAvailabilityDiagnosisCache) get(key modelAvailabilityDiagnosisCacheKey, now time.Time) (ModelAvailabilityDiagnosis, bool) {
+func (c *modelAvailabilityDiagnosisCache) get(key modelAvailabilityDiagnosisCacheKey, now time.Time) (availabilitySnapshot, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
 	if !ok {
-		return ModelAvailabilityDiagnosis{}, false
+		return availabilitySnapshot{}, false
 	}
 	if !now.Before(entry.expiresAt) {
 		delete(c.entries, key)
-		return ModelAvailabilityDiagnosis{}, false
+		return availabilitySnapshot{}, false
 	}
 	return entry.diagnosis, true
 }
 
-func (c *modelAvailabilityDiagnosisCache) set(key modelAvailabilityDiagnosisCacheKey, diagnosis ModelAvailabilityDiagnosis, now time.Time) {
+func (c *modelAvailabilityDiagnosisCache) set(key modelAvailabilityDiagnosisCacheKey, diagnosis availabilitySnapshot, now time.Time) {
 	ttl := c.ttl
 	if ttl <= 0 {
 		ttl = defaultModelAvailabilityDiagnosisCacheTTL

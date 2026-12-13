@@ -177,7 +177,7 @@ func TestModelAvailabilityDiagnosisCacheBoundsEntries(t *testing.T) {
 		cache.set(modelAvailabilityDiagnosisCacheKey{
 			platform: PlatformOpenAI,
 			model:    "model-" + strconv.Itoa(i),
-		}, ModelAvailabilityDiagnosis{HasAccountsInPool: true}, now)
+		}, availabilitySnapshot{}, now)
 	}
 
 	cache.mu.Lock()
@@ -200,4 +200,33 @@ func TestGatewayDiagnoseModelAvailabilityCachesAndSeparatesContexts(t *testing.T
 	withThinking := WithThinkingEnabled(ctx, true, false)
 	svc.DiagnoseModelAvailabilityForPlatform(withThinking, &groupID, "gpt-5.1-codex-mini", PlatformOpenAI)
 	require.Equal(t, int64(2), repo.calls.Load())
+}
+
+func TestRecoveryEligibilityUsesRequestPricingOnCacheHits(t *testing.T) {
+	for _, first := range []float64{0.5, 1.5} {
+		repo, group := newCountingModelAvailabilityRepo()
+		rate := 1.0
+		repo.accounts[0].RateMultiplier = &rate
+		until := time.Now().Add(time.Minute)
+		repo.accounts[0].RateLimitResetAt = &until
+		openai := &OpenAIGatewayService{accountRepo: repo, cfg: testConfig()}
+		gateway := &GatewayService{accountRepo: repo, cfg: testConfig()}
+		for _, threshold := range []float64{first, 2 - first, first} {
+			ctx := context.WithValue(context.Background(), openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{groupID: group, platform: PlatformOpenAI, threshold: threshold})
+			for _, diag := range []ModelAvailabilityDiagnosis{
+				openai.DiagnoseModelAvailabilityForPlatform(ctx, &group, "gpt-5", PlatformOpenAI),
+				gateway.DiagnoseModelAvailabilityForPlatform(ctx, &group, "gpt-5", PlatformOpenAI),
+			} {
+				require.True(t, diag.HasModelSupport)
+				if threshold < rate {
+					require.Empty(t, diag.RecoveryAccountIDs)
+					require.Zero(t, diag.RetryAfterSeconds)
+				} else {
+					require.Equal(t, []int64{1}, diag.RecoveryAccountIDs)
+					require.Positive(t, diag.RetryAfterSeconds)
+				}
+			}
+		}
+		require.Equal(t, int64(2), repo.calls.Load(), "one pool lookup per gateway")
+	}
 }
