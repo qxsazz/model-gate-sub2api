@@ -54,7 +54,7 @@ npm install -g pnpm
 
 ### CI 要求
 
-- CI 使用 `backend/go.mod` 指定的 Go **1.27.4**。测试、lint 和安全扫描通过 `.github/actions/setup-go-ci/action.yml` 校验版本。升级时同步该 action、`release.yml` 及 `Dockerfile`、`deploy/Dockerfile`、`backend/Dockerfile` 中的 Go 镜像。
+- CI 使用 `backend/go.mod` 指定的 Go **1.27.5**。测试、lint 和安全扫描通过 `.github/actions/setup-go-ci/action.yml` 校验版本。升级时同步该 action、`release.yml` 及 `Dockerfile`、`deploy/Dockerfile`、`backend/Dockerfile` 中的 Go 镜像。
 - 前端使用 `pnpm install --frozen-lockfile`，必须提交 `pnpm-lock.yaml`
 
 ### 本地测试命令

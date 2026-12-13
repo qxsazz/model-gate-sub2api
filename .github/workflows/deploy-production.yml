@@ -75,6 +75,7 @@ jobs:
           PRODUCTION_DEPLOY_PATH: ${{ vars.PRODUCTION_DEPLOY_PATH || '/opt/sub2api' }}
           STAGING_DEPLOY_PATH: ${{ vars.STAGING_DEPLOY_PATH || '/opt/sub2api-staging' }}
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          GHCR_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           target="$DEPLOY_USER@$DEPLOY_HOST"
@@ -89,11 +90,16 @@ jobs:
             deploy/scripts/verify-webchat.py \
             deploy/scripts/sub2api-deploy.sh \
             "$target:$PRODUCTION_DEPLOY_PATH/"
-          ssh -i "$RUNNER_TEMP/ssh/deploy_key" -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" "$target" \
-            sh -s -- "$PRODUCTION_DEPLOY_PATH" "$image" <<'REMOTE'
+          # Keep the token on stdin and scope the read-only login to this SSH session.
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          remote_script=$(cat <<'REMOTE'
           set -eu
           production_root="$1"
           target_image="$2"
+          DOCKER_CONFIG=$(mktemp -d)
+          export DOCKER_CONFIG
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          docker login ghcr.io -u "$3" --password-stdin
           db_before=$(docker inspect sub2api-postgres --format '{{.Id}}|{{.State.StartedAt}}')
           redis_before=$(docker inspect sub2api-redis --format '{{.Id}}|{{.State.StartedAt}}')
           chmod 700 "$production_root/sub2api-deploy.sh"
@@ -115,6 +121,9 @@ jobs:
           printf 'production_database_containers_unchanged=true\n'
           printf 'production_image=%s\n' "$target_image"
           REMOTE
+          )
+          printf '%s\n' "$GHCR_TOKEN" | ssh -i "$RUNNER_TEMP/ssh/deploy_key" -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" "$target" \
+            "set -- '$PRODUCTION_DEPLOY_PATH' '$image' '$GITHUB_REPOSITORY_OWNER'; $remote_script"
 
       - name: Verify deployed gateway recovery configuration
         env:

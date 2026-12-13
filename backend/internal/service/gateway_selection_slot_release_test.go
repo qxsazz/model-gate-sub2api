@@ -114,12 +114,12 @@ func TestGatewaySelectionSlotOwnershipDuringHydration(t *testing.T) {
 func TestGatewaySelectionHydrationFailureWithoutOwnedSlot(t *testing.T) {
 	svc := &GatewayService{schedulerSnapshot: NewSchedulerSnapshotService(&snapshotHydrationCache{}, nil, stubOpenAIAccountRepo{}, nil, nil)}
 	releases := 0
-	selection, err := svc.newSelectionResult(context.Background(), &Account{ID: 9402}, false, func() { releases++ }, &AccountWaitPlan{AccountID: 9402})
+	selection, err := svc.newSelectionResult(context.Background(), nil, &Account{ID: 9402}, false, func() { releases++ }, &AccountWaitPlan{AccountID: 9402})
 	require.Error(t, err)
 	require.Nil(t, selection)
 	require.Zero(t, releases, "a wait plan has not acquired a slot")
 
-	selection, err = svc.newSelectionResult(context.Background(), &Account{ID: 9402}, true, nil, nil)
+	selection, err = svc.newSelectionResult(context.Background(), nil, &Account{ID: 9402}, true, nil, nil)
 	require.Error(t, err)
 	require.Nil(t, selection)
 }

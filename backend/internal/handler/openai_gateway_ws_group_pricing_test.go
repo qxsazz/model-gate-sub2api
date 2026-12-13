@@ -96,6 +96,16 @@ func newWSGroupPricingAPIKeyService(repo *wsGroupPricingAPIKeyRepoStub) *service
 	return service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, &config.Config{})
 }
 
+// Exercise ModelGate's per-turn auth refresh even in transport-only fixtures.
+func newWSTurnTestKeyService(key *service.APIKey) *service.APIKeyService {
+	key.Key = wsGroupPricingKey
+	key.Status = service.StatusActive
+	key.UserID = key.User.ID
+	key.User.Concurrency = 1
+	key.Group.Hydrated = true
+	return newWSGroupPricingAPIKeyService(&wsGroupPricingAPIKeyRepoStub{apiKey: *key, group: *key.Group})
+}
+
 func TestOpenAIResponsesWebSocket_GroupRateChangeAppliesToNextTurn(t *testing.T) {
 	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
 		t.Run(mode, func(t *testing.T) {
@@ -289,4 +299,26 @@ func TestOpenAIWSTurnBillingAPIKeysKeepPreviousTurnUntilItIsRecorded(t *testing.
 	keys.set(4, conn)
 	require.Same(t, conn, keys.forTurn(2, conn), "only the current and previous turn are kept")
 	require.Len(t, keys.keys, 2)
+}
+
+func TestOpenAIResponsesWebSocket_GroupModeChangeRequiresReconnect(t *testing.T) {
+	for name, change := range map[string]func(*service.Group){
+		"platform":     func(g *service.Group) { g.Platform = service.PlatformAnthropic },
+		"subscription": func(g *service.Group) { g.SubscriptionType = service.SubscriptionTypeSubscription },
+	} {
+		for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeCtxPool} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				repo := newWSGroupPricingAPIKeyRepoStub(3)
+				keys := newWSGroupPricingAPIKeyService(repo)
+				runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+					firstPayload: wsGroupPricingFirst, secondPayload: wsGroupPricingSecond,
+					ingressMode: mode, apiKeyService: keys, apiKeyCredential: wsGroupPricingKey,
+					afterFirstUpstreamRequest: func(*service.ChannelService) error {
+						return repo.adminUpdate(keys, func(_ *service.APIKey, group *service.Group) { change(group) })
+					},
+					secondTurnCloseExpected: true, closeStatus: coderws.StatusPolicyViolation, closeReason: "permissions changed",
+				})
+			})
+		}
+	}
 }

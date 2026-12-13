@@ -44,6 +44,9 @@ jobs:
       source_sha: ${{ github.sha }}
 
   deploy:
+    permissions:
+      contents: read
+      packages: read
     needs: build
     runs-on: ubuntu-latest
     environment: model-gate-staging
@@ -117,12 +120,25 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           STAGING_DEPLOY_PATH: ${{ vars.STAGING_DEPLOY_PATH || '/opt/sub2api-staging' }}
           IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
+          GHCR_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           target="$DEPLOY_USER@$DEPLOY_HOST"
           image="ghcr.io/qxsazz/model-gate-sub2api@$IMAGE_DIGEST"
-          ssh -i "$RUNNER_TEMP/ssh/deploy_key" -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" "$target" \
-            "if [ ! -f '$STAGING_DEPLOY_PATH/.env' ]; then '$STAGING_DEPLOY_PATH/sub2api-staging-init.sh' '$image'; fi; docker compose --project-name sub2api-staging --env-file '$STAGING_DEPLOY_PATH/.env' -f '$STAGING_DEPLOY_PATH/docker-compose.base.yml' -f '$STAGING_DEPLOY_PATH/docker-compose.staging.yml' up -d postgres redis; '$STAGING_DEPLOY_PATH/sub2api-deploy.sh' deploy staging '$image'"
+          # Scope registry credentials to this deployment, including the digest pull.
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s\n' "$GHCR_TOKEN" | ssh -i "$RUNNER_TEMP/ssh/deploy_key" -o UserKnownHostsFile="$RUNNER_TEMP/ssh/known_hosts" "$target" "
+            set -eu
+            DOCKER_CONFIG=\$(mktemp -d)
+            export DOCKER_CONFIG
+            trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT
+            docker login ghcr.io -u '$GITHUB_REPOSITORY_OWNER' --password-stdin
+            if [ ! -f '$STAGING_DEPLOY_PATH/.env' ]; then
+              '$STAGING_DEPLOY_PATH/sub2api-staging-init.sh' '$image'
+            fi
+            docker compose --project-name sub2api-staging --env-file '$STAGING_DEPLOY_PATH/.env' -f '$STAGING_DEPLOY_PATH/docker-compose.base.yml' -f '$STAGING_DEPLOY_PATH/docker-compose.staging.yml' up -d postgres redis
+            '$STAGING_DEPLOY_PATH/sub2api-deploy.sh' deploy staging '$image'
+          "
 
       - name: Verify deployed key group policy
         env:
