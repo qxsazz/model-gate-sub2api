@@ -95,7 +95,7 @@ func TestVIPFrozenPriceSurvivesLaterRuleChanges(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, .26, rate)
 	deps := svc.inflightEstimateDeps()
-	text, _ := deps.rates(context.Background(), key)
+	text, _ := deps.rates(context.Background(), key, time.Now())
 	require.Equal(t, .26, text)
 }
 

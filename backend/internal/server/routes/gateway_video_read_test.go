@@ -1337,7 +1337,7 @@ func TestGatewayVideoReadSparkSchedulingAndChannelAliasRestoration(t *testing.T)
 	sparkReq.Header.Set("Authorization", "Bearer sk-video-alice")
 	h.router.ServeHTTP(wSpark, sparkReq)
 	require.Equal(t, http.StatusBadRequest, wSpark.Code, "%s", wSpark.Body.String())
-	require.Contains(t, wSpark.Body.String(), "does not support video_read")
+	require.Contains(t, wSpark.Body.String(), "不支持 video_read")
 	require.Len(t, h.upstream.snapshot(), callsBeforeSpark)
 }
 
@@ -1379,7 +1379,7 @@ func TestGatewayVideoReadAccountOptInCompositeGuardAndStagedDeleteCleanup(t *tes
 	claudeReq.Header.Set("Authorization", "Bearer sk-video-alice")
 	h.router.ServeHTTP(wClaude, claudeReq)
 	require.Equal(t, http.StatusBadRequest, wClaude.Code, "%s", wClaude.Body.String())
-	require.Contains(t, wClaude.Body.String(), "video_read requires an OpenAI OAuth")
+	require.Contains(t, wClaude.Body.String(), "video_read 需要使用 OpenAI OAuth")
 	require.Empty(t, h.upstream.snapshot())
 
 	// 3. Even if account opt-in is later removed (feature gate now false), owner can still DELETE already-staged file
@@ -1407,7 +1407,7 @@ func TestGatewayVideoReadAccountOptInCompositeGuardAndStagedDeleteCleanup(t *tes
 	reqUnknown.Header.Set("Authorization", "Bearer sk-video-alice")
 	h.router.ServeHTTP(wUnknownDel, reqUnknown)
 	require.Equal(t, http.StatusNotFound, wUnknownDel.Code)
-	require.Contains(t, wUnknownDel.Body.String(), "Files API is not enabled")
+	require.Contains(t, wUnknownDel.Body.String(), "未启用 Files API")
 }
 
 func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *testing.T) {
@@ -1468,7 +1468,9 @@ func TestGatewayVideoReadModerationBlocksExtractedFramesBeforeSecondTurn(t *test
 	h.router.ServeHTTP(wResp, req)
 
 	require.Equal(t, http.StatusForbidden, wResp.Code, "%s", wResp.Body.String())
-	require.Contains(t, wResp.Body.String(), "提取视频帧命中图像审核阻断")
+	require.Equal(t, "content_policy_violation", gjson.GetBytes(wResp.Body.Bytes(), "error.type").String())
+	require.Contains(t, wResp.Body.String(), "请求受策略限制")
+	require.NotContains(t, wResp.Body.String(), "提取视频帧命中图像审核阻断")
 
 	mu.Lock()
 	seen := modImagesSeen
@@ -1498,6 +1500,9 @@ func TestGatewayVideoReadFullMiddlewareChainStalledUploadTimeout(t *testing.T) {
 	pr, pw := io.Pipe()
 	boundary := "stalledmiddlewareboundary"
 	stopPipe := make(chan struct{})
+	// Ensure a broken deadline cannot leave the client transport blocked on the pipe.
+	stopWriter := time.AfterFunc(4*time.Second, func() { _ = pw.Close() })
+	defer stopWriter.Stop()
 	defer close(stopPipe)
 	go func() {
 		defer func() { _ = pw.Close() }()
@@ -1657,7 +1662,7 @@ func TestGatewayVideoReadCompositeDeleteBypassDoesNotBreakCustomVoicesAndInfligh
 		req2.Header.Set("Content-Type", "application/json")
 		h.router.ServeHTTP(w2, req2)
 		require.Equal(t, http.StatusForbidden, w2.Code, "second concurrent video_read should be rejected by multi-turn reservation: %s", w2.Body.String())
-		require.Contains(t, w2.Body.String(), "insufficient balance")
+		require.Contains(t, w2.Body.String(), "余额不足")
 
 		close(releaseTurn1)
 		w1 := <-done1
@@ -1813,6 +1818,6 @@ func TestGatewayVideoReadCompositeDeleteBypassDoesNotBreakCustomVoicesAndInfligh
 		h.router.ServeHTTP(w, req)
 		require.Equal(t, http.StatusBadGateway, w.Code, "%s", w.Body.String())
 		require.Equal(t, "upstream_error", gjson.GetBytes(w.Body.Bytes(), "error.type").String())
-		require.Equal(t, "Video upstream request failed", gjson.GetBytes(w.Body.Bytes(), "error.message").String())
+		require.Contains(t, gjson.GetBytes(w.Body.Bytes(), "error.message").String(), "服务暂时不可用")
 	})
 }
