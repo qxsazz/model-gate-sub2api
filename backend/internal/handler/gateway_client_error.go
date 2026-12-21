@@ -53,6 +53,9 @@ type gatewayClientErrorWriter struct {
 	rawTail   []byte
 }
 
+// Let http.ResponseController reach the connection for upload and stream deadlines.
+func (w *gatewayClientErrorWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *gatewayClientErrorWriter) Size() int {
 	size := w.size.Load()
 	if size < 0 && w.Written() {

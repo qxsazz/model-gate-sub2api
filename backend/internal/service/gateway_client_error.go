@@ -42,6 +42,9 @@ var gatewayClientHints = map[string]gatewayClientHint{
 	"upstream_rate":  {"上游请求受限", "上游服务暂时限流。请减少同时进行的任务，等待片刻后发送“继续”或重新发送上一条请求；持续失败请联系管理员。"},
 	"expired":        {"账户或套餐已到期", "当前账户、套餐或 API Key 已到期。请检查有效期，续订或更新 API Key 后重新发送上一条请求；无法处理请联系管理员。"},
 	"continuation":   {"无法续接对话", "当前分组无法续接此对话。请移除 previous_response_id 并重新发送完整对话。"},
+	"video_model":    {"模型不支持视频读取", "当前模型不支持 video_read，请切换到支持视频读取的模型。"},
+	"video_group":    {"分组不支持视频读取", "video_read 需要使用 OpenAI OAuth 分组，请切换密钥或分组。"},
+	"files_disabled": {"文件接口未启用", "当前分组未启用 Files API，请联系管理员。"},
 	"compact_route":  {"不支持上下文压缩", "当前分组不支持 /responses/compact，请切换到支持该接口的模型和分组。"},
 	"model":          {"模型不可用", "当前模型不可用或不受此入口支持。请核对客户端模型名称，切换到当前分组支持的模型和对应接口后重试；仍失败请联系管理员。"},
 	"route":          {"接口不存在", "当前请求接口不存在。请检查客户端的服务地址、接口路径和接口类型，修正后重新发送上一条请求；仍失败请联系管理员。"},
@@ -307,6 +310,16 @@ func RewriteGatewayClientError(c *gin.Context, payload []byte, status int, event
 			category = "continuation"
 		case strings.HasSuffix(original, "has no OpenAI-compatible account in this composite group to support /responses/compact"):
 			category = "compact_route"
+		}
+	}
+	if !upstream {
+		switch {
+		case n == 400 && strings.HasSuffix(original, " does not support video_read"):
+			category = "video_model"
+		case n == 400 && strings.HasPrefix(original, "video_read requires an OpenAI OAuth"):
+			category = "video_group"
+		case n == 404 && original == "Files API is not enabled":
+			category = "files_disabled"
 		}
 	}
 	hint := gatewayClientHints[category]
