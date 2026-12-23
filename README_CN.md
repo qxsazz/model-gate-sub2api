@@ -168,16 +168,6 @@ ModelGate 维护：[分支开发与发布规范](docs/branch-development.md)
 <td><a href="https://www.dataeyes.vip/?promoter_code=9dkfv2r3">DataEyesAI</a> 是面向开发者与企业的一站式 AI API 服务平台，通过统一接口接入 OpenAI、Claude、Gemini 等主流模型，覆盖 AI 编程及文本、图像、音频、视频生成。支持 Claude Code、Codex 等主流 AI 编程工具，提供按量付费、实时用量与成本监控，以及 7×24 小时技术支持，让模型接入更便捷、开发成本更可控。新用户通过<a href="https://www.dataeyes.vip/?promoter_code=9dkfv2r3">此链接</a>注册，可领取使用额度，从代码开发到多模态创作，一站开启 AI 应用之旅！</td>
 </tr>
 
-<tr>
-<td width="180"><a href="https://flewip.com/?utm_source=sub2api&utm_medium=referral&utm_campaign=sub2api"><img src="assets/partners/logos/flewip.jpg" alt="FlewIP" width="150"></a></td>
-<td><a href="https://flewip.com/?utm_source=sub2api&utm_medium=referral&utm_campaign=sub2api">FlewIP</a> 为开发者、企业及数据驱动型项目提供可靠的全球代理解决方案。凭借覆盖 190+ 个国家的住宅代理与静态 ISP 代理、灵活的轮换与粘性会话，以及 HTTP(S)/SOCKS5 协议支持，FlewIP 助力网页抓取、AI 工作流、自动化、SEO 监控及电商调研。住宅代理低至 $0.18/GB，美国静态 ISP 代理低至 $2/IP/月。永不过期的住宅流量与灵活的无限带宽套餐，助您更轻松地扩展业务规模。<a href="https://flewip.com/?utm_source=sub2api&utm_medium=referral&utm_campaign=sub2api">立即开始免费试用</a>，探索 FlewIP 的全球代理网络。</td>
-</tr>
-
-<tr>
-<td width="180"><a href="https://modelflare.dev/zh/sign-up?utm_source=github&utm_campaign=sub2api"><img src="assets/partners/logos/modelflare.png" alt="Modelflare" width="150"></a></td>
-<td>Modelflare：满血稳定不掺水，低成本享受全球 SOTA 模型。站点由美国 LLC 主体 Havenbyte LLC 运营，支持 GPT、Claude、Gemini、Grok 等主流模型和常用兼容协议，还支持 40 多种图片和视频模型。缓存补偿是一大亮点：部分 OpenAI 价格优先、稳定和高级分组提供每日 65%、75%、85% 的缓存命中率保障，符合条件的请求没达到目标的，平台补偿差额，结算后可在用量看板查看。特惠活动：单笔充值 US$20 即可解锁 0.015 倍价格倍率的 GPT 特惠分组，单笔充值 US$50 即可解锁 0.03 倍价格倍率的 Claude 特惠分组。通过<a href="https://modelflare.dev/zh/sign-up?utm_source=github&utm_campaign=sub2api">专属链接</a>注册即可参与</td>
-</tr>
-
 </table>
 
 ## 项目概述
