@@ -1,7 +1,7 @@
 {
-  "production_commit": "bd0bf4cc49546049b8f7e19368d8e19cd10f28ee",
-  "existing_sql_files_unchanged": 335,
-  "total_sql_files": 336,
+  "production_commit": "84399a446fab619985b6735ab06b5ab81c093900",
+  "existing_sql_files_unchanged": 336,
+  "total_sql_files": 337,
   "migrations": [
     {
       "filename": "001_init.sql",
@@ -1810,7 +1810,7 @@
       "filename": "243_ollama_cloud_channel_monitor_provider.sql",
       "sha256": "71bbc7247112b678a35bfd10b21cbbe8f1e28bfd5053ebe9d723f268fc312a9e",
       "runner_checksum": "6d5c11e66f256cda8bd9faa0ae57cf30f06f62beb9341490a54e81e93c81cf5c",
-      "existing_in_production": false
+      "existing_in_production": true
     },
     {
       "filename": "243_vip_admin_reward_claim.sql",
@@ -1937,6 +1937,12 @@
       "sha256": "01eb249a933e5c3bef3a8e2106098abf56d20a5f2890fcc6490b1f83ec05687f",
       "runner_checksum": "458752b3523254ee60ab4a821261ab64df9216a6f208c1960e7b816f8c7cfd1d",
       "existing_in_production": true
+    },
+    {
+      "filename": "253_group_image_price_8k.sql",
+      "sha256": "50556891b462e123d40c02d5f1cacc41de52ad07e17b1732cd8834e2b2ea5cec",
+      "runner_checksum": "374502b6fb23349053fa71cb9ee73f51c6ea3f9d1544df1344cf5e374398579c",
+      "existing_in_production": false
     },
     {
       "filename": "253_vip_level_entitlements.sql",

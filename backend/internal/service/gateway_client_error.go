@@ -43,7 +43,8 @@ var gatewayClientHints = map[string]gatewayClientHint{
 	"expired":        {"账户或套餐已到期", "当前账户、套餐或 API Key 已到期。请检查有效期，续订或更新 API Key 后重新发送上一条请求；无法处理请联系管理员。"},
 	"continuation":   {"无法续接对话", "当前分组无法续接此对话。请移除 previous_response_id 并重新发送完整对话。"},
 	"video_model":    {"模型不支持视频读取", "当前模型不支持 video_read，请切换到支持视频读取的模型。"},
-	"video_group":    {"分组不支持视频读取", "video_read 需要使用 OpenAI OAuth 分组，请切换密钥或分组。"},
+	"video_plan":     {"当前套餐不支持视频读取", "当前套餐未启用 video_read，请切换到支持视频读取的分组或联系管理员。"},
+	"video_group":    {"分组不支持视频读取", "video_read 需要使用 OpenAI OAuth 或已开启视频读取的 OpenAI API Key 分组，请切换密钥或分组。"},
 	"files_disabled": {"文件接口未启用", "当前分组未启用 Files API，请联系管理员。"},
 	"compact_route":  {"不支持上下文压缩", "当前分组不支持 /responses/compact，请切换到支持该接口的模型和分组。"},
 	"model":          {"模型不可用", "当前模型不可用或不受此入口支持。请核对客户端模型名称，切换到当前分组支持的模型和对应接口后重试；仍失败请联系管理员。"},
@@ -311,6 +312,10 @@ func RewriteGatewayClientError(c *gin.Context, payload []byte, status int, event
 		case strings.HasSuffix(original, "has no OpenAI-compatible account in this composite group to support /responses/compact"):
 			category = "compact_route"
 		}
+	}
+	// The bridge can report this same capability failure during selection or after upload.
+	if n == 422 && original == OpenAIVideoReadToolUnsupportedMessage {
+		category = "video_plan"
 	}
 	if !upstream {
 		switch {
