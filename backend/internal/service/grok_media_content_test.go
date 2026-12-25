@@ -70,6 +70,85 @@ func grokMediaContentStatusResponse(body string) *http.Response {
 	}
 }
 
+func TestCanvasVideoRelayCompatibility(t *testing.T) {
+	for _, field := range []string{"url", "video_url", "download_url"} {
+		for _, status := range []string{"done", "completed", "SUCCEEDED", " success ", ""} {
+			input := []byte(`{"status":"` + status + `","` + field + `":"https://vidgen.x.ai/task.mp4"}`)
+			normalized := normalizeCanvasVideoStatus(input)
+			require.Equal(t, "done", gjson.GetBytes(normalized, "status").String())
+			require.False(t, gjson.GetBytes(normalized, field).Exists())
+			require.False(t, IsGrokVideoStatusBillable(input))
+			signed, err := grokMediaSignedVideoContentURL(normalized, "task-1")
+			require.NoError(t, err)
+			require.Equal(t, "https://vidgen.x.ai/task.mp4", signed)
+		}
+	}
+	for _, status := range []string{"failed", "error", "expired", "cancelled", "canceled", "pending"} {
+		input := []byte(`{"status":"` + status + `","url":"https://vidgen.x.ai/not-ready"}`)
+		require.False(t, isOfficialGrokVideoStatusDone(normalizeCanvasVideoStatus(input)))
+	}
+	_, err := grokMediaSignedVideoContentURL(normalizeCanvasVideoStatus([]byte(`{"status":"success","video_url":"https://invalid.example/test"}`)), "task-1")
+	require.Error(t, err)
+}
+
+func TestCanvasVideoRelayPollThenDownload(t *testing.T) {
+	const body = `{"status":"succeeded","request_id":"task-1","download_url":"/v1/videos/task-1/content"}`
+	ctx := WithCanvasVideoLookup(context.Background())
+	for _, status := range []string{body, `{"status":"completed","id":"task-1"}`} {
+		upstream := &grokMediaContentUpstreamStub{responses: []*http.Response{
+			grokMediaContentStatusResponse(status), grokMediaContentStatusResponse(status),
+			{StatusCode: 200, Header: http.Header{"Content-Type": []string{"video/mp4"}}, Body: io.NopCloser(strings.NewReader("video"))},
+		}}
+		svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+		c, w := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1", nil)
+		result, err := svc.ForwardGrokMedia(ctx, c, grokMediaContentTestAccount(), GrokMediaEndpointVideoStatus, "task-1", nil, "")
+		require.NoError(t, err)
+		require.Equal(t, "done", gjson.Get(w.Body.String(), "status").String())
+		require.Zero(t, result.VideoCount)
+		c, w = grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1/content", nil)
+		result, err = svc.ForwardGrokMedia(ctx, c, grokMediaContentTestAccount(), GrokMediaEndpointVideoContent, "task-1", nil, "")
+		require.NoError(t, err)
+		require.Equal(t, "video", w.Body.String())
+		require.Equal(t, 1, result.VideoCount)
+		require.Equal(t, "task-1", result.ResponseID)
+		require.Len(t, upstream.requests, 3)
+		require.Equal(t, "https://relay.example/v1/videos/task-1/content", upstream.request.URL.String())
+	}
+}
+
+func TestCanvasVideoGalaxySignedResult(t *testing.T) {
+	const link = "https://api.oreniva.com/media/results/0123456789abcdef0123456789abcdef?expires=4102444800&signature=abcdef0123456789abcdef0123456789abcdef01234"
+	const body = `{"status":"done","video":{"url":"/v1/videos/task-1/content","duration":6},"download_url":"` + link + `"}`
+	require.Equal(t, link, canvasRelayVideoURL([]byte(body), "task-1"))
+	require.Empty(t, canvasRelayVideoURL([]byte(body), "task-2"))
+	for _, invalid := range []string{
+		strings.Replace(link, "https:", "http:", 1),
+		strings.Replace(link, ".com/", ".com.invalid/", 1),
+		strings.Replace(link, "api.", "user@api.", 1),
+		strings.Replace(link, "/media/", "/other/", 1),
+		strings.Replace(link, "4102444800", "1000", 1),
+		link + "&expires=4102444800",
+	} {
+		require.Empty(t, canvasRelayVideoURL([]byte(strings.Replace(body, link, invalid, 1)), "task-1"))
+	}
+	require.NotContains(t, string(normalizeCanvasVideoStatus([]byte(body))), "signature")
+	upstream := &grokMediaContentUpstreamStub{responses: []*http.Response{
+		grokMediaContentStatusResponse(body),
+		{StatusCode: 200, Header: http.Header{"Content-Type": []string{"video/mp4"}}, Body: io.NopCloser(strings.NewReader("video"))},
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	c, w := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1/content", nil)
+	account := grokMediaContentTestAccount()
+	ctx := WithCanvasVideoLookup(context.Background())
+	result, err := svc.ForwardGrokMedia(ctx, c, account, GrokMediaEndpointVideoContent, "task-1", nil, "")
+	require.NoError(t, err)
+	require.Equal(t, "video", w.Body.String())
+	require.Equal(t, 6, result.VideoDurationSeconds)
+	require.Equal(t, link, upstream.request.URL.String())
+	require.Empty(t, upstream.request.Header.Get("Authorization"))
+	require.Empty(t, upstream.request.Header.Get("Cookie"))
+}
+
 func TestForwardGrokMediaContentUsesUpstreamCredentialAndStreamsRange(t *testing.T) {
 	upstream := &grokMediaContentUpstreamStub{
 		responses: []*http.Response{grokMediaContentStatusResponse(`{"status":"completed"}`), {

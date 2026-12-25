@@ -72,7 +72,7 @@ describe('VIP center', () => {
   expect(wrapper.get('.membership-followup').text()).toContain('管理员授予')
   expect(wrapper.get('.member-overview').find('.status-note').exists()).toBe(false)
  })
- it('shows private owner identity, branded tier cards and accurate membership rules', async () => {
+ it('shows private owner identity and branded tier cards without the program rules section', async () => {
   getMock.mockResolvedValue({enabled:true,total:100,tier:{level:1,threshold:100},badge_level:1,concurrency:8,rpm:0,rebate_percent:2,next:null,rules:{access_threshold:100,tiers:[1,2,3,4,5].map(level=>({level,threshold:level*100,concurrency:8,rebate_percent:2}))},groups:[],ledger:[]})
   const wrapper=render(); await flushPromises()
   expect(wrapper.get('.member-owner').text()).toContain('UID 702')
@@ -81,14 +81,11 @@ describe('VIP center', () => {
   expect(new Set(wrapper.findAll('.tier-card').map(card=>card.attributes('data-material'))).size).toBe(6)
   expect(wrapper.get('.honors').text()).not.toContain('测试会员')
   expect(wrapper.get('.honors').text()).not.toContain('702')
-  expect(wrapper.get('.membership-rules').text()).toContain('后台手动增加余额')
-  expect(wrapper.get('.membership-rules').text()).toContain('按各自规则减免倍率绝对值')
-  expect(wrapper.get('.membership-rules').text()).toContain('下限（可为 0）')
-  expect(wrapper.get('.membership-rules').text()).not.toContain('0.075')
-  expect(wrapper.text()).toContain('签到')
-  expect(wrapper.text()).toContain('成就与签到页为准')
-  expect(wrapper.get('.membership-rules').text()).toContain('不重复发放')
-  expect(wrapper.get('.membership-rules').text()).not.toContain('7 天')
+  expect(wrapper.find('.membership-rules, #membership-rules-title').exists()).toBe(false)
+  expect(wrapper.text()).not.toContain('PROGRAM RULES')
+  expect(wrapper.text()).not.toContain('会员规则')
+  expect(wrapper.text()).not.toContain('后台手动增加余额')
+  expect(wrapper.text()).toContain('以签到页为准')
   expect(wrapper.get('.tier-card.palette-0').text()).toContain('签到 $0.01 / 日')
   expect(wrapper.get('.tier-card.palette-0').text()).toContain('累计充值成长记录')
   authMock.user.username=''

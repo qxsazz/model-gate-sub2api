@@ -186,6 +186,8 @@ export default {
         addReference: "加入参考图",
     },
     videoWorkbench: {
+        logSaveFailed: "视频任务记录暂未保存，请保留当前页面。",
+        stillProcessing: "轮询已超时，视频可能仍在生成。请用原任务查询进度，避免重复提交。",
         title: "视频创作台",
         promptPlaceholder: "描述镜头运动、主体动作、场景氛围和画面风格",
         references: "参考图",

@@ -99,16 +99,27 @@ export function readMediaDimensions(size: string, scale: string, ratio: string) 
     return parsePixelSize(computed) || { width: 0, height: 0 };
 }
 
-export function clampVideoSeconds(value: string) {
-    const seconds = Math.floor(Number(value) || 6);
-    return String(Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, seconds)));
+// Model options may carry the canvas channel ("id::") or a provider prefix.
+export function videoLimits(model = "") {
+    const grok = /(?:^|::|\/)grok-(?:imagine-)?video(-1\.5(?:-lite|-preview)?)?$/i.exec(model.trim());
+    if (!grok) return { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MAX, resolutions: null };
+    return { min: 1, max: 15, resolutions: grok[1] ? ["480", "720", "1080"] : ["480", "720"] };
 }
 
-export function parseVideoResolution(value: string | undefined) {
+export function clampVideoSeconds(value: string, model = "") {
+    const { min, max, resolutions } = videoLimits(model);
+    const seconds = Math.floor(Number(value) || 6);
+    if (seconds === -1 && resolutions) return "6";
+    return String(Math.max(min, Math.min(max, seconds)));
+}
+
+export function parseVideoResolution(value: string | undefined, model = "") {
     const raw = String(value || "").trim().toLowerCase();
     if (raw === "low") return "480";
     if (raw === "auto" || raw === "high" || raw === "medium") return "720";
-    const number = raw.replace(/p$/i, "");
+    const number = raw.replace(/p+$/i, "");
+    const { resolutions } = videoLimits(model);
+    if (resolutions && !resolutions.includes(number)) return "720";
     return /^\d+$/.test(number) && Number(number) > 0 ? number : "720";
 }
 

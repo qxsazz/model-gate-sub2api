@@ -361,48 +361,6 @@
           </div>
           <p v-else class="empty">暂无已确认的充值成长记录</p>
         </section>
-        <section
-          class="membership-rules"
-          aria-labelledby="membership-rules-title"
-        >
-          <div>
-            <p class="eyebrow">PROGRAM RULES</p>
-            <h2 id="membership-rules-title">会员规则</h2>
-          </div>
-          <ul>
-            <li>
-              累计有效充值包含已完成的在线余额充值及后台手动增加余额，统一按配置汇率折算为美元。
-            </li>
-            <li>
-              兑换码、赠送余额、订阅订单及活动奖励不计入累计充值；消费不影响充值成长额。
-            </li>
-            <li>
-              在线退款与后台退费冲减累计额，自动更新等级和未领奖励资格；人工授予的权益按授权执行。
-            </li>
-            <li>
-              普通分组按各自规则减免倍率绝对值，实际倍率不低于该分组设置的下限（可为 0）；人工定价优先。
-            </li>
-            <li>
-              充值加赠按下单时的有效 VIP 等级计算，普通会员 0%、VIP 阶梯最高
-              5%；加赠不计成长额，升级后的比例从下一笔订单生效。
-            </li>
-            <li>
-              每日签到按当前有效 VIP
-              等级与后台配置金额计算；现金开放范围及当前可领金额以成就与签到页为准，已签到金额不重复发放。
-            </li>
-            <li>
-              VIP 专属分组独立定价，现有 API Key 不自动切换分组；并发和 RPM
-              仍受渠道容量限制。
-            </li>
-            <li>
-              每档累充奖励为门槛金额的
-              2%，达标后手动领取，每档仅一次；奖励不计入充值、不产生邀请返利。
-            </li>
-            <li>
-              退款跌破历史领奖门槛时追回对应奖励，再次达标不重复发放；余额不足的差额由后续入账抵扣。
-            </li>
-          </ul>
-        </section>
       </template>
     </div>
   </AppLayout>
@@ -989,32 +947,6 @@ th {
 td:last-child {
   font-family: 'DM Mono', monospace;
 }
-.membership-rules {
-  display: grid;
-  grid-template-columns: 160px minmax(0, 1fr);
-  gap: 28px;
-  border-top: 1px solid var(--mg-line-warm, #e7e1d4);
-  margin-top: 32px;
-  padding: 24px 0;
-}
-.membership-rules h2 {
-  font-size: 20px;
-  margin-top: 6px;
-}
-.membership-rules ul {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 28px;
-  padding-left: 16px;
-  list-style: disc;
-  color: var(--mg-muted, #746f65);
-  font-size: 12px;
-  line-height: 1.8;
-}
-.membership-rules li {
-  padding-left: 3px;
-  overflow-wrap: anywhere;
-}
 :global(.dark) .reward-row {
   background: #191a1d;
 }
@@ -1123,15 +1055,6 @@ td:last-child {
   }
   .section-title {
     align-items: flex-start;
-  }
-  .membership-rules {
-    grid-template-columns: 1fr;
-    gap: 16px;
-    margin-top: 24px;
-  }
-  .membership-rules ul {
-    grid-template-columns: 1fr;
-    gap: 8px;
   }
 }
 </style>

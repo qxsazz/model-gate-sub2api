@@ -186,6 +186,8 @@ export default {
         addReference: "Add as reference",
     },
     videoWorkbench: {
+        logSaveFailed: "Video history could not be saved. Keep this page open.",
+        stillProcessing: "Polling timed out. The video may still be processing. Check the existing task before submitting again.",
         title: "Video Studio",
         promptPlaceholder: "Describe camera movement, subject action, atmosphere, and visual style",
         references: "Reference images",

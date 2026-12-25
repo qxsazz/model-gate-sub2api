@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -590,6 +591,10 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 	if !IsGrokVideoStatusBillable(statusBody) {
 		return nil
 	}
+	return grokVideoCompletionUnits(statusBody, pending, requestID)
+}
+
+func grokVideoCompletionUnits(statusBody []byte, pending *GrokVideoPendingBilling, requestID string) *OpenAIForwardResult {
 	model := ""
 	billingModel := ""
 	upstreamModel := ""
@@ -766,7 +771,11 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 			}
 		}
 	}
+	usageBody := respBody
 	if endpoint == GrokMediaEndpointVideoStatus {
+		if isCanvasVideoLookup(ctx) {
+			respBody = normalizeCanvasVideoStatus(respBody)
+		}
 		respBody = rewriteGrokMediaVideoContentURLs(
 			respBody,
 			requestID,
@@ -774,7 +783,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		)
 	}
 	writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
-	usage := grokMediaUsageFromResponse(endpoint, requestInfo, respBody)
+	// Only the native done + video.url response is chargeable at polling time.
+	// Relay completion aliases must first yield a successful content download.
+	usage := grokMediaUsageFromResponse(endpoint, requestInfo, usageBody)
 	resultModel := requestModel
 	resultBillingModel := requestModel
 	if endpoint == GrokMediaEndpointVideoStatus {
@@ -863,7 +874,18 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		return nil, err
 	}
 
-	contentURL, err := grokMediaSignedVideoContentURL(statusBody, requestID)
+	var resultURL string
+	if isCanvasVideoLookup(ctx) {
+		resultURL = canvasRelayVideoURL(statusBody, requestID)
+		statusBody = normalizeCanvasVideoStatus(statusBody)
+		if !isOfficialGrokVideoStatusDone(statusBody) {
+			return nil, fmt.Errorf("canvas video is not ready for download")
+		}
+	}
+	contentURL := resultURL
+	if contentURL == "" {
+		contentURL, err = grokMediaSignedVideoContentURL(statusBody, requestID)
+	}
 	if err != nil {
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		return nil, err
@@ -915,6 +937,10 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		return s.handleGrokMediaErrorResponse(ctx, contentResp, c, account, contentRequestID, "")
 	}
 
+	if isCanvasVideoLookup(ctx) && contentResp.StatusCode == http.StatusOK &&
+		!isVideoContentType(contentResp.Header.Get("Content-Type")) {
+		return nil, fmt.Errorf("canvas video download did not return video content")
+	}
 	s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, ""), account, contentResp.Header, contentResp.StatusCode)
 	if err := writeGrokMediaContentResponse(c, contentResp); err != nil {
 		return nil, err
@@ -928,7 +954,12 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		ResponseHeaders: contentResp.Header.Clone(),
 		Duration:        time.Since(startTime),
 	}
-	if billed := ExtractGrokVideoBillingFromStatusBody(statusBody, nil, requestID); billed != nil {
+	billed := ExtractGrokVideoBillingFromStatusBody(statusBody, nil, requestID)
+	// Relays may omit the URL and only serve authenticated /content.
+	if billed == nil && isCanvasVideoLookup(ctx) && contentResp.StatusCode == http.StatusOK && c.Writer.Size() > 0 {
+		billed = grokVideoCompletionUnits(statusBody, nil, requestID)
+	}
+	if billed != nil {
 		result.ResponseID = firstNonEmpty(billed.ResponseID, strings.TrimSpace(requestID))
 		result.Model = billed.Model
 		result.BillingModel = billed.BillingModel
@@ -938,6 +969,85 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		result.VideoDurationSeconds = billed.VideoDurationSeconds
 	}
 	return result, nil
+}
+
+type canvasVideoLookupKey struct{}
+
+// WithCanvasVideoLookup scopes relay compatibility to authenticated canvas
+// polling and archival. Public Grok status and billing rules stay unchanged.
+func WithCanvasVideoLookup(ctx context.Context) context.Context {
+	return context.WithValue(ctx, canvasVideoLookupKey{}, true)
+}
+
+func isCanvasVideoLookup(ctx context.Context) bool {
+	return ctx.Value(canvasVideoLookupKey{}) == true
+}
+
+func isVideoContentType(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
+	return ct == "" || strings.HasPrefix(ct, "video/") || ct == "application/octet-stream"
+}
+
+// Some Grok relays return a protected /content proxy AND a signed result
+// link. Prefer the verified media origin over another hop through the proxy.
+// Only accept this specific endpoint from the upstream status response. The
+// signed download branch sends no account credentials and disables redirects.
+var canvasResultPath = regexp.MustCompile(`^/media/results/[a-zA-Z0-9_-]{32}$`)
+var canvasResultSignature = regexp.MustCompile(`^[a-zA-Z0-9_-]{43}$`)
+
+func canvasRelayVideoURL(body []byte, requestID string) string {
+	primary := strings.TrimSpace(gjson.GetBytes(body, "video.url").String())
+	if primary != "" && !isGrokMediaVideoContentURL(primary, requestID) {
+		return ""
+	}
+	for _, field := range []string{"url", "video_url", "download_url"} {
+		raw := strings.TrimSpace(gjson.GetBytes(body, field).String())
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Host != "api.oreniva.com" || u.User != nil ||
+			u.Fragment != "" || !canvasResultPath.MatchString(u.EscapedPath()) {
+			continue
+		}
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil || len(query) != 2 || len(query["signature"]) != 1 || len(query["expires"]) != 1 ||
+			!canvasResultSignature.MatchString(query.Get("signature")) {
+			continue
+		}
+		expires, err := strconv.ParseInt(query.Get("expires"), 10, 64)
+		if err == nil && expires > time.Now().Unix() {
+			return raw
+		}
+	}
+	return ""
+}
+
+// Canonicalize before URL rewriting. Keep signed links out of the browser.
+func normalizeCanvasVideoStatus(body []byte) []byte {
+	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
+		return body
+	}
+	status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "status").String()))
+	videoURL := strings.TrimSpace(gjson.GetBytes(body, "video.url").String())
+	for _, field := range []string{"url", "video_url", "download_url"} {
+		value := gjson.GetBytes(body, field)
+		if value.Type == gjson.String {
+			if videoURL == "" {
+				videoURL = strings.TrimSpace(value.String())
+			}
+			body, _ = sjson.DeleteBytes(body, field)
+		}
+	}
+	switch status {
+	case "failed", "error", "canceled", "cancelled", "expired":
+		body, _ = sjson.SetBytes(body, "status", "failed")
+	case "done", "completed", "succeeded", "success", "":
+		if status != "" || videoURL != "" {
+			body, _ = sjson.SetBytes(body, "status", "done")
+			if videoURL != "" {
+				body, _ = sjson.SetBytes(body, "video.url", videoURL)
+			}
+		}
+	}
+	return body
 }
 
 func grokMediaSignedVideoContentURL(body []byte, requestID string) (string, error) {
