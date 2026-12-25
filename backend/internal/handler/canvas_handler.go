@@ -371,6 +371,9 @@ func (h *CanvasHandler) Gateway(c *gin.Context) {
 		}
 	}
 	req := c.Request.Clone(c.Request.Context())
+	if c.Request.Method == http.MethodGet && strings.HasPrefix(path, "/videos/") {
+		req = req.WithContext(service.WithCanvasVideoLookup(req.Context()))
+	}
 	copiedURL := *req.URL
 	req.URL = &copiedURL
 	req.URL.Path = "/v1" + path
@@ -420,9 +423,10 @@ func (h *CanvasHandler) Gateway(c *gin.Context) {
 			RequestID string `json:"request_id"`
 		}
 		_ = json.Unmarshal(result, &v)
-		if v.ID == "" {
-			v.ID = v.RequestID
+		if strings.TrimSpace(v.RequestID) != "" {
+			v.ID = strings.TrimSpace(v.RequestID)
 		}
+		v.ID = strings.TrimSpace(v.ID)
 		if v.ID != "" {
 			_, err = h.db.ExecContext(c.Request.Context(), `INSERT INTO canvas_video_tasks(user_id,api_key_id,task_id,model,prompt,remote_addr,user_agent,request_host) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`, canvasUser(c), keyID, v.ID, model, prompt, c.Request.RemoteAddr, c.Request.UserAgent(), c.Request.Host)
 			if err != nil {
@@ -432,6 +436,10 @@ func (h *CanvasHandler) Gateway(c *gin.Context) {
 		}
 	}
 	if recorder.Code >= 200 && recorder.Code < 300 && strings.HasPrefix(path, "/videos/") && strings.HasSuffix(path, "/content") {
+		if recorder.Code != http.StatusOK || len(result) == 0 {
+			canvasFailure(c, errors.New("video download incomplete"))
+			return
+		}
 		task := strings.Split(strings.Trim(path, "/"), "/")[1]
 		err = h.db.QueryRowContext(c.Request.Context(), `SELECT model,prompt FROM canvas_video_tasks WHERE user_id=$1 AND api_key_id=$2 AND task_id=$3`, canvasUser(c), keyID, task).Scan(&model, &prompt)
 		if err == nil {
@@ -663,7 +671,7 @@ func (h *CanvasHandler) ProcessVideos(ctx context.Context) error {
 			continue
 		}
 		call := func(path string) *httptest.ResponseRecorder {
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://canvas.internal/v1/videos/"+url.PathEscape(t.id)+path, nil)
+			req, _ := http.NewRequestWithContext(service.WithCanvasVideoLookup(ctx), http.MethodGet, "http://canvas.internal/v1/videos/"+url.PathEscape(t.id)+path, nil)
 			req.RemoteAddr = t.remote
 			req.Host = t.host
 			req.Header.Set("User-Agent", t.agent)
@@ -685,18 +693,24 @@ func (h *CanvasHandler) ProcessVideos(ctx context.Context) error {
 		if json.Unmarshal(w.Body.Bytes(), &state) != nil {
 			continue
 		}
-		if state.Status == "failed" || state.Status == "expired" || state.Status == "cancelled" {
+		state.Status = strings.ToLower(strings.TrimSpace(state.Status))
+		switch state.Status {
+		case "failed", "error", "expired", "canceled", "cancelled":
 			_, err = h.db.ExecContext(ctx, `UPDATE canvas_video_tasks SET status='failed' WHERE user_id=$1 AND api_key_id=$2 AND task_id=$3`, t.user, t.key, t.id)
 			if err != nil {
 				return err
 			}
 			continue
-		}
-		if state.Status != "done" && state.Status != "completed" && state.Video.URL == "" {
+		case "done", "completed", "succeeded", "success":
+		case "":
+			if state.Video.URL == "" {
+				continue
+			}
+		default:
 			continue
 		}
 		w = call("/content")
-		if w.Code != 200 {
+		if w.Code != 200 || w.Body.Len() == 0 {
 			continue
 		}
 		id, e := h.save(ctx, t.user, "generated-video:"+t.id, w.Header().Get("Content-Type"), w.Body.Bytes(), t.key, t.model, t.prompt, "generation")
