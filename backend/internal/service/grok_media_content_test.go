@@ -116,6 +116,39 @@ func TestCanvasVideoRelayPollThenDownload(t *testing.T) {
 	}
 }
 
+func TestCanvasVideoGalaxySignedResult(t *testing.T) {
+	const link = "https://api.oreniva.com/media/results/0123456789abcdef0123456789abcdef?expires=4102444800&signature=abcdef0123456789abcdef0123456789abcdef01234"
+	const body = `{"status":"done","video":{"url":"/v1/videos/task-1/content","duration":6},"download_url":"` + link + `"}`
+	require.Equal(t, link, canvasRelayVideoURL([]byte(body), "task-1"))
+	require.Empty(t, canvasRelayVideoURL([]byte(body), "task-2"))
+	for _, invalid := range []string{
+		strings.Replace(link, "https:", "http:", 1),
+		strings.Replace(link, ".com/", ".com.invalid/", 1),
+		strings.Replace(link, "api.", "user@api.", 1),
+		strings.Replace(link, "/media/", "/other/", 1),
+		strings.Replace(link, "4102444800", "1000", 1),
+		link + "&expires=4102444800",
+	} {
+		require.Empty(t, canvasRelayVideoURL([]byte(strings.Replace(body, link, invalid, 1)), "task-1"))
+	}
+	require.NotContains(t, string(normalizeCanvasVideoStatus([]byte(body))), "signature")
+	upstream := &grokMediaContentUpstreamStub{responses: []*http.Response{
+		grokMediaContentStatusResponse(body),
+		{StatusCode: 200, Header: http.Header{"Content-Type": []string{"video/mp4"}}, Body: io.NopCloser(strings.NewReader("video"))},
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	c, w := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1/content", nil)
+	account := grokMediaContentTestAccount()
+	ctx := WithCanvasVideoLookup(context.Background())
+	result, err := svc.ForwardGrokMedia(ctx, c, account, GrokMediaEndpointVideoContent, "task-1", nil, "")
+	require.NoError(t, err)
+	require.Equal(t, "video", w.Body.String())
+	require.Equal(t, 6, result.VideoDurationSeconds)
+	require.Equal(t, link, upstream.request.URL.String())
+	require.Empty(t, upstream.request.Header.Get("Authorization"))
+	require.Empty(t, upstream.request.Header.Get("Cookie"))
+}
+
 func TestForwardGrokMediaContentUsesUpstreamCredentialAndStreamsRange(t *testing.T) {
 	upstream := &grokMediaContentUpstreamStub{
 		responses: []*http.Response{grokMediaContentStatusResponse(`{"status":"completed"}`), {

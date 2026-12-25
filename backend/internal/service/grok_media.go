@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -873,13 +874,18 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		return nil, err
 	}
 
+	var resultURL string
 	if isCanvasVideoLookup(ctx) {
+		resultURL = canvasRelayVideoURL(statusBody, requestID)
 		statusBody = normalizeCanvasVideoStatus(statusBody)
 		if !isOfficialGrokVideoStatusDone(statusBody) {
 			return nil, fmt.Errorf("canvas video is not ready for download")
 		}
 	}
-	contentURL, err := grokMediaSignedVideoContentURL(statusBody, requestID)
+	contentURL := resultURL
+	if contentURL == "" {
+		contentURL, err = grokMediaSignedVideoContentURL(statusBody, requestID)
+	}
 	if err != nil {
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		return nil, err
@@ -982,8 +988,39 @@ func isVideoContentType(ct string) bool {
 	return ct == "" || strings.HasPrefix(ct, "video/") || ct == "application/octet-stream"
 }
 
-// Canonicalize before URL rewriting and billing. Never fetch caller-provided
-// URLs directly: grokMediaSignedVideoContentURL still validates the origin.
+// Some Grok relays return a protected /content proxy AND a signed result
+// link. Prefer the verified media origin over another hop through the proxy.
+// Only accept this specific endpoint from the upstream status response. The
+// signed download branch sends no account credentials and disables redirects.
+var canvasResultPath = regexp.MustCompile(`^/media/results/[a-zA-Z0-9_-]{32}$`)
+var canvasResultSignature = regexp.MustCompile(`^[a-zA-Z0-9_-]{43}$`)
+
+func canvasRelayVideoURL(body []byte, requestID string) string {
+	primary := strings.TrimSpace(gjson.GetBytes(body, "video.url").String())
+	if primary != "" && !isGrokMediaVideoContentURL(primary, requestID) {
+		return ""
+	}
+	for _, field := range []string{"url", "video_url", "download_url"} {
+		raw := strings.TrimSpace(gjson.GetBytes(body, field).String())
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Host != "api.oreniva.com" || u.User != nil ||
+			u.Fragment != "" || !canvasResultPath.MatchString(u.EscapedPath()) {
+			continue
+		}
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil || len(query) != 2 || len(query["signature"]) != 1 || len(query["expires"]) != 1 ||
+			!canvasResultSignature.MatchString(query.Get("signature")) {
+			continue
+		}
+		expires, err := strconv.ParseInt(query.Get("expires"), 10, 64)
+		if err == nil && expires > time.Now().Unix() {
+			return raw
+		}
+	}
+	return ""
+}
+
+// Canonicalize before URL rewriting. Keep signed links out of the browser.
 func normalizeCanvasVideoStatus(body []byte) []byte {
 	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
 		return body
