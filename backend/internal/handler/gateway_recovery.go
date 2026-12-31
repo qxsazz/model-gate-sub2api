@@ -180,7 +180,7 @@ func eligibleGatewayRecoveryFailure(e *service.UpstreamFailoverError) bool {
 
 func tryGatewaySelectionRecovery(c *gin.Context, err error, diag service.ModelAvailabilityDiagnoser, key *service.APIKey, model, platform string, excluded map[int64]struct{}) bool {
 	r := recoveryFromContext(c.Request.Context())
-	if r == nil || c.Request.Context().Err() != nil || (r.active() && !r.available()) || !errors.Is(err, service.ErrNoAvailableAccounts) || diag == nil || key == nil {
+	if r == nil || c.Request.Context().Err() != nil || (r.active() && !r.available()) || errors.Is(err, service.ErrChannelModelRestricted) || !errors.Is(err, service.ErrNoAvailableAccounts) || diag == nil || key == nil {
 		return false
 	}
 	remaining := time.Duration(r.cfg.SelectionWaitSeconds)*time.Second - r.selectionWait

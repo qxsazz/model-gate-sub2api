@@ -14,7 +14,7 @@ import (
 const (
 	// defaultModelAvailabilityDiagnosisCacheTTL bounds how stale a cached
 	// "no available accounts" diagnosis may be. The diagnosis is read-only and
-	// also supplies recovery candidates. A short TTL keeps a
+	// informs both error classification and recovery. A short TTL keeps a
 	// client retry storm from issuing one accounts-table query per request
 	// (#5010) while a configuration fix becomes visible again within seconds.
 	defaultModelAvailabilityDiagnosisCacheTTL = 5 * time.Second
@@ -49,57 +49,83 @@ func (k modelAvailabilityDiagnosisCacheKey) singleflightKey() string {
 	}, "|")
 }
 
-// Cache only pool facts. A user's rate, profit threshold and channel restrictions
-// must be evaluated after both a cache hit and a shared singleflight result.
-type availabilitySnapshot struct {
-	ModelAvailabilityDiagnosis
-	candidates []recoveryCandidate
+type cachedModelAvailabilityAccountCooldown struct {
+	accountID         int64
+	rateMultiplier    *float64
+	persistedUntil    time.Time
+	transientModelKey string
 }
 
-type recoveryCandidate struct {
-	id      int64
-	rate    *float64
-	readyAt time.Time
-}
-
-func (s *availabilitySnapshot) addSupported(ctx context.Context, account *Account, model string) {
-	s.HasModelSupport = true
-	if !accountCanRecoverCapacity(account) {
-		return
+func modelAvailabilityCandidate(ctx context.Context, account *Account, model string, now time.Time) cachedModelAvailabilityAccountCooldown {
+	candidate := cachedModelAvailabilityAccountCooldown{
+		accountID:      account.ID,
+		persistedUntil: accountCooldownUntil(ctx, account, model, now),
 	}
-	c := recoveryCandidate{id: account.ID}
 	if account.RateMultiplier != nil {
 		rate := *account.RateMultiplier
-		c.rate = &rate
+		candidate.rateMultiplier = &rate
 	}
-	if delay := accountCooldownRemaining(ctx, account, model); delay > 0 {
-		c.readyAt = time.Now().Add(delay)
-	}
-	s.candidates = append(s.candidates, c)
+	return candidate
 }
 
-func (s availabilitySnapshot) forRequest(ctx context.Context, maxSeconds int) ModelAvailabilityDiagnosis {
-	diag := s.ModelAvailabilityDiagnosis
-	now := time.Now()
-	var earliest time.Time
-	for _, candidate := range s.candidates {
-		if vetoed, _ := openAIProfitControlVetoReason(ctx, &Account{RateMultiplier: candidate.rate}); vetoed {
+type modelAvailabilityDiagnosisSnapshot struct {
+	diagnosis          ModelAvailabilityDiagnosis
+	supportingAccounts []cachedModelAvailabilityAccountCooldown
+	liveCooldowns      bool
+}
+
+// Cache only pool facts. Channel policy and profit checks are request-specific,
+// including when several callers share a singleflight result.
+func (s modelAvailabilityDiagnosisSnapshot) resolve(
+	ctx context.Context,
+	now time.Time,
+	maxRetryAfterSeconds int,
+	transientRemaining func(accountID int64, modelKey string, now time.Time) time.Duration,
+) ModelAvailabilityDiagnosis {
+	diag := s.diagnosis
+	if !s.liveCooldowns {
+		return diag
+	}
+	if !diag.HasModelSupport || len(s.supportingAccounts) == 0 {
+		diag.RetryAfterSeconds = 0
+		return diag
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var earliestRecovery time.Duration
+	hasUncooledCandidate := false
+	for _, acc := range s.supportingAccounts {
+		if vetoed, _ := openAIProfitControlVetoReason(ctx, &Account{RateMultiplier: acc.rateMultiplier}); vetoed {
 			continue
 		}
-		// A candidate without a cooldown makes the pool's retry time unknown.
-		if len(diag.RecoveryAccountIDs) == 0 || candidate.readyAt.Before(earliest) {
-			earliest = candidate.readyAt
+		diag.RecoveryAccountIDs = append(diag.RecoveryAccountIDs, acc.accountID)
+		var remaining time.Duration
+		if !acc.persistedUntil.IsZero() && now.Before(acc.persistedUntil) {
+			remaining = acc.persistedUntil.Sub(now)
 		}
-		diag.RecoveryAccountIDs = append(diag.RecoveryAccountIDs, candidate.id)
+		if transientRemaining != nil && acc.transientModelKey != "" {
+			if t := transientRemaining(acc.accountID, acc.transientModelKey, now); t > remaining {
+				remaining = t
+			}
+		}
+		if remaining > 0 {
+			if earliestRecovery == 0 || remaining < earliestRecovery {
+				earliestRecovery = remaining
+			}
+		} else {
+			hasUncooledCandidate = true
+		}
 	}
-	if earliest.After(now) {
-		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliest.Sub(now), maxSeconds)
+	if hasUncooledCandidate {
+		earliestRecovery = 0
 	}
+	diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, maxRetryAfterSeconds)
 	return diag
 }
 
 type modelAvailabilityDiagnosisCacheEntry struct {
-	diagnosis availabilitySnapshot
+	snapshot  modelAvailabilityDiagnosisSnapshot
 	expiresAt time.Time
 }
 
@@ -114,57 +140,59 @@ type modelAvailabilityDiagnosisCache struct {
 	sf      singleflight.Group
 }
 
-// getOrLoad returns the cached diagnosis for key, loading it through load()
-// on a miss. load reports whether its result is cacheable: lookup failures
-// must stay uncached so the caller keeps the conservative 503 fallback and
-// the next request retries the database.
-func (c *modelAvailabilityDiagnosisCache) getOrLoad(
+// getOrLoadSnapshot returns the cached snapshot for key, loading it through
+// load() on a miss. load reports whether its result is cacheable: lookup
+// failures must stay uncached so the caller keeps the conservative 503
+// fallback and the next request retries the database.
+func (c *modelAvailabilityDiagnosisCache) getOrLoadSnapshot(
 	key modelAvailabilityDiagnosisCacheKey,
-	load func() (availabilitySnapshot, bool),
-) availabilitySnapshot {
+	load func() (modelAvailabilityDiagnosisSnapshot, bool),
+) modelAvailabilityDiagnosisSnapshot {
 	if load == nil {
-		return availabilitySnapshot{ModelAvailabilityDiagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}}
+		return modelAvailabilityDiagnosisSnapshot{
+			diagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true},
+		}
 	}
 	if c == nil {
-		diagnosis, _ := load()
-		return diagnosis
+		snapshot, _ := load()
+		return snapshot
 	}
-	if diagnosis, ok := c.get(key, time.Now()); ok {
-		return diagnosis
+	if snapshot, ok := c.getSnapshot(key, time.Now()); ok {
+		return snapshot
 	}
 	value, _, _ := c.sf.Do(key.singleflightKey(), func() (any, error) {
 		now := time.Now()
-		if diagnosis, ok := c.get(key, now); ok {
-			return diagnosis, nil
+		if snapshot, ok := c.getSnapshot(key, now); ok {
+			return snapshot, nil
 		}
-		diagnosis, cacheable := load()
+		snapshot, cacheable := load()
 		if cacheable {
-			c.set(key, diagnosis, now)
+			c.setSnapshot(key, snapshot, now)
 		}
-		return diagnosis, nil
+		return snapshot, nil
 	})
-	if diagnosis, ok := value.(availabilitySnapshot); ok {
-		return diagnosis
+	if snapshot, ok := value.(modelAvailabilityDiagnosisSnapshot); ok {
+		return snapshot
 	}
-	diagnosis, _ := load()
-	return diagnosis
+	snapshot, _ := load()
+	return snapshot
 }
 
-func (c *modelAvailabilityDiagnosisCache) get(key modelAvailabilityDiagnosisCacheKey, now time.Time) (availabilitySnapshot, bool) {
+func (c *modelAvailabilityDiagnosisCache) getSnapshot(key modelAvailabilityDiagnosisCacheKey, now time.Time) (modelAvailabilityDiagnosisSnapshot, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
 	if !ok {
-		return availabilitySnapshot{}, false
+		return modelAvailabilityDiagnosisSnapshot{}, false
 	}
 	if !now.Before(entry.expiresAt) {
 		delete(c.entries, key)
-		return availabilitySnapshot{}, false
+		return modelAvailabilityDiagnosisSnapshot{}, false
 	}
-	return entry.diagnosis, true
+	return entry.snapshot, true
 }
 
-func (c *modelAvailabilityDiagnosisCache) set(key modelAvailabilityDiagnosisCacheKey, diagnosis availabilitySnapshot, now time.Time) {
+func (c *modelAvailabilityDiagnosisCache) setSnapshot(key modelAvailabilityDiagnosisCacheKey, snapshot modelAvailabilityDiagnosisSnapshot, now time.Time) {
 	ttl := c.ttl
 	if ttl <= 0 {
 		ttl = defaultModelAvailabilityDiagnosisCacheTTL
@@ -196,7 +224,7 @@ func (c *modelAvailabilityDiagnosisCache) set(key modelAvailabilityDiagnosisCach
 			delete(c.entries, oldestKey)
 		}
 	}
-	c.entries[key] = modelAvailabilityDiagnosisCacheEntry{diagnosis: diagnosis, expiresAt: now.Add(ttl)}
+	c.entries[key] = modelAvailabilityDiagnosisCacheEntry{snapshot: snapshot, expiresAt: now.Add(ttl)}
 }
 
 // modelAvailabilityDiagnosisContextKey captures the request-scoped inputs that

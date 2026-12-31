@@ -91,6 +91,7 @@ func TestGatewayRecoveryImmediateFailuresDoNotWait(t *testing.T) {
 		err  error
 		diag service.ModelAvailabilityDiagnosis
 	}{
+		{"restricted channel", errors.Join(service.ErrNoAvailableAccounts, service.ErrChannelModelRestricted), service.ModelAvailabilityDiagnosis{RecoveryAccountIDs: []int64{1}}},
 		{"empty pool", service.ErrNoAvailableAccounts, service.ModelAvailabilityDiagnosis{}},
 		{"unsupported model", service.ErrNoAvailableAccounts, service.ModelAvailabilityDiagnosis{HasAccountsInPool: true}},
 		{"unknown diagnostic", service.ErrNoAvailableAccounts, service.ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}},

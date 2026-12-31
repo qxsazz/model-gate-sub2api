@@ -174,10 +174,12 @@ func TestModelAvailabilityDiagnosisCacheBoundsEntries(t *testing.T) {
 	cache := &modelAvailabilityDiagnosisCache{}
 	now := time.Now()
 	for i := 0; i < modelAvailabilityDiagnosisCacheMaxEntries+16; i++ {
-		cache.set(modelAvailabilityDiagnosisCacheKey{
+		cache.setSnapshot(modelAvailabilityDiagnosisCacheKey{
 			platform: PlatformOpenAI,
 			model:    "model-" + strconv.Itoa(i),
-		}, availabilitySnapshot{}, now)
+		}, modelAvailabilityDiagnosisSnapshot{
+			diagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true},
+		}, now)
 	}
 
 	cache.mu.Lock()
@@ -229,4 +231,37 @@ func TestRecoveryEligibilityUsesRequestPricingOnCacheHits(t *testing.T) {
 		}
 		require.Equal(t, int64(2), repo.calls.Load(), "one pool lookup per gateway")
 	}
+}
+
+func TestRecoveryTransientCooldownOnlyUsesEligibleAccountsOnCacheHits(t *testing.T) {
+	repo, group := newCountingModelAvailabilityRepo()
+	cheap, expensive := 0.5, 1.5
+	repo.accounts[0].RateMultiplier = &cheap
+	other := repo.accounts[0]
+	other.ID = 2
+	other.RateMultiplier = &expensive
+	repo.accounts = append(repo.accounts, other)
+	svc := &OpenAIGatewayService{accountRepo: repo, cfg: testConfig()}
+	diagnose := func(threshold float64) ModelAvailabilityDiagnosis {
+		ctx := context.WithValue(context.Background(), openAIProfitControlGateCtxKey{}, &openAIProfitControlGate{
+			groupID: group, platform: PlatformOpenAI, threshold: threshold,
+		})
+		return svc.DiagnoseModelAvailabilityForPlatform(ctx, &group, "gpt-5", PlatformOpenAI)
+	}
+	require.Zero(t, diagnose(1).RetryAfterSeconds)
+	now := time.Now()
+	for i := 0; i < 2; i++ {
+		svc.recordOpenAIAccountModelTransientFailure(&repo.accounts[0], "gpt-5", now)
+	}
+
+	limited := diagnose(1)
+	require.Equal(t, []int64{1}, limited.RecoveryAccountIDs)
+	require.InDelta(t, 10, limited.RetryAfterSeconds, 2)
+	unlimited := diagnose(2)
+	require.ElementsMatch(t, []int64{1, 2}, unlimited.RecoveryAccountIDs)
+	require.Zero(t, unlimited.RetryAfterSeconds)
+
+	svc.clearOpenAIAccountModelTransientState(1, "gpt-5")
+	require.Zero(t, diagnose(1).RetryAfterSeconds)
+	require.Equal(t, int64(1), repo.calls.Load())
 }

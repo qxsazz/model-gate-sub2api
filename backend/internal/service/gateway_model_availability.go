@@ -122,16 +122,20 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 	if groupID != nil {
 		key.groupID = *groupID
 	}
-	snapshot := s.modelAvailabilityDiagCache.getOrLoad(key, func() (availabilitySnapshot, bool) {
+	snapshot := s.modelAvailabilityDiagCache.getOrLoadSnapshot(key, func() (modelAvailabilityDiagnosisSnapshot, bool) {
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, platforms, includeGrouped)
 		if err != nil {
 			// Conservative fallback: pretend everything is fine so the caller
 			// returns 503 (we don't want to flip to 404 just because a lookup
 			// hiccup'd). Do not cache the failure: the next request retries.
-			return availabilitySnapshot{ModelAvailabilityDiagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}}, false
+			return modelAvailabilityDiagnosisSnapshot{
+				diagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true},
+			}, false
 		}
 
-		var diag availabilitySnapshot
+		diag := ModelAvailabilityDiagnosis{}
+		supporting := make([]cachedModelAvailabilityAccountCooldown, 0, len(accounts))
+		now := time.Now()
 		for i := range accounts {
 			if useMixed && accounts[i].Platform == PlatformAntigravity && !accounts[i].IsMixedSchedulingEnabled() {
 				continue
@@ -147,15 +151,24 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 				supported = s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel)
 			}
 			if supported {
-				diag.addSupported(ctx, &accounts[i], requestedModel)
+				diag.HasModelSupport = true
+				if !accountCanRecoverCapacity(&accounts[i]) {
+					continue
+				}
+				candidate := modelAvailabilityCandidate(ctx, &accounts[i], requestedModel, now)
+				supporting = append(supporting, candidate)
 			}
 		}
-		return diag, true
+		return modelAvailabilityDiagnosisSnapshot{
+			diagnosis:          diag,
+			supportingAccounts: supporting,
+			liveCooldowns:      true,
+		}, true
 	})
-	if len(snapshot.candidates) == 0 || s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
-		return snapshot.ModelAvailabilityDiagnosis
+	if len(snapshot.supportingAccounts) == 0 || s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
+		return snapshot.diagnosis
 	}
-	return snapshot.forRequest(s.withGatewayProfitControlGate(ctx, groupID), DownstreamRetryAfterMaxSeconds(s.cfg))
+	return snapshot.resolve(s.withGatewayProfitControlGate(ctx, groupID), time.Now(), DownstreamRetryAfterMaxSeconds(s.cfg), nil)
 }
 
 // Authentication failures and depleted quotas must not be treated as capacity
@@ -166,28 +179,42 @@ func accountCanRecoverCapacity(a *Account) bool {
 		(!a.SupportsAccountQuota() || !a.IsQuotaExceeded())
 }
 
+// accountCooldownUntil computes the latest persisted cooldown end time for an
+// account (account-level rate limit, overload, temporary unschedulability, plus
+// per-model rate limits). Returns zero time when no persisted cooldown is active.
+func accountCooldownUntil(ctx context.Context, account *Account, requestedModel string, now time.Time) time.Time {
+	if account == nil {
+		return time.Time{}
+	}
+	var latest time.Time
+	if remaining := account.GetModelRateLimitRemainingTimeWithContext(ctx, requestedModel); remaining > 0 {
+		latest = now.Add(remaining)
+	}
+	for _, until := range []*time.Time{
+		account.RateLimitResetAt,
+		account.OverloadUntil,
+		account.TempUnschedulableUntil,
+	} {
+		if until == nil || !now.Before(*until) {
+			continue
+		}
+		if until.After(latest) {
+			latest = *until
+		}
+	}
+	return latest
+}
+
 // accountCooldownRemaining reports how long an account stays unschedulable
 // because of persisted cooldown state: account-level rate limit, overload, or
 // temporary unschedulability windows plus per-model rate limits. Returns 0 when
 // the account is not cooling down. When several windows overlap, the latest
 // end wins because the account becomes schedulable only after all of them.
 func accountCooldownRemaining(ctx context.Context, account *Account, requestedModel string) time.Duration {
-	if account == nil {
+	now := time.Now()
+	until := accountCooldownUntil(ctx, account, requestedModel, now)
+	if until.IsZero() || !now.Before(until) {
 		return 0
 	}
-	remaining := account.GetModelRateLimitRemainingTimeWithContext(ctx, requestedModel)
-	now := time.Now()
-	for _, until := range []*time.Time{
-		account.RateLimitResetAt,
-		account.OverloadUntil,
-		account.TempUnschedulableUntil,
-	} {
-		if until == nil {
-			continue
-		}
-		if wait := until.Sub(now); wait > remaining {
-			remaining = wait
-		}
-	}
-	return remaining
+	return until.Sub(now)
 }
