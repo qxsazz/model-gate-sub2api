@@ -1,7 +1,7 @@
 {
-  "production_commit": "84399a446fab619985b6735ab06b5ab81c093900",
-  "existing_sql_files_unchanged": 336,
-  "total_sql_files": 337,
+  "production_commit": "a737b338f1cfd5e34bdf1e28f46fec94c3c3a866",
+  "existing_sql_files_unchanged": 337,
+  "total_sql_files": 339,
   "migrations": [
     {
       "filename": "001_init.sql",
@@ -1942,13 +1942,19 @@
       "filename": "253_group_image_price_8k.sql",
       "sha256": "50556891b462e123d40c02d5f1cacc41de52ad07e17b1732cd8834e2b2ea5cec",
       "runner_checksum": "374502b6fb23349053fa71cb9ee73f51c6ea3f9d1544df1344cf5e374398579c",
-      "existing_in_production": false
+      "existing_in_production": true
     },
     {
       "filename": "253_vip_level_entitlements.sql",
       "sha256": "90f47c688bc817ac4f71543b16d38ccd7b1fa7e1c35419e3d328eeece3bfd116",
       "runner_checksum": "345720ce08263ae841d9de2650c2950352900e9fafb5b63226b9249acf3830a0",
       "existing_in_production": true
+    },
+    {
+      "filename": "254_allow_8k_image_usage.sql",
+      "sha256": "98b5ea7a0c04d0186d6969432a425321ac02dfea9d3a39584b131552f02ac968",
+      "runner_checksum": "aa4288638694b879398387c617dda47ef85def759a94a867ef1f720a23c2d479",
+      "existing_in_production": false
     },
     {
       "filename": "254_canvas_workspace.sql",
@@ -1961,6 +1967,12 @@
       "sha256": "ae2b8f509ca5b98014a97eeb06830e75a4d7690f1254fd2dbedcbf98e6ebe9bb",
       "runner_checksum": "51afaffbaeea06d12a2880df58fa243c8966662f22c4ce6dd387b7dbddd18f2c",
       "existing_in_production": true
+    },
+    {
+      "filename": "255_recreate_ops_alert_silences.sql",
+      "sha256": "e19bd2e9ad3c46f965767cd5b34bfbbe01c46994da5213dcffd018b93ef5ed29",
+      "runner_checksum": "e92f244ced97af590d110f01e118431499dec6e1e0fc8334991b21fb64b2d6c7",
+      "existing_in_production": false
     },
     {
       "filename": "256_canvas_generation_tasks.sql",

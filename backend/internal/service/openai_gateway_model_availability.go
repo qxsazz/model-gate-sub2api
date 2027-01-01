@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 // DiagnoseModelAvailabilityForPlatform reports whether the requested model
@@ -62,7 +63,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	if groupID != nil {
 		key.groupID = *groupID
 	}
-	snapshot := s.modelAvailabilityDiagCache.getOrLoad(key, func() (availabilitySnapshot, bool) {
+	snapshot := s.modelAvailabilityDiagCache.getOrLoadSnapshot(key, func() (modelAvailabilityDiagnosisSnapshot, bool) {
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
 			ctx,
 			queryGroupID,
@@ -74,10 +75,14 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			// not want a transient lookup failure to flip into 404
 			// model_not_found. Do not cache the failure: the next request
 			// retries.
-			return availabilitySnapshot{ModelAvailabilityDiagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}}, false
+			return modelAvailabilityDiagnosisSnapshot{
+				diagnosis: ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true},
+			}, false
 		}
 
-		var diag availabilitySnapshot
+		diag := ModelAvailabilityDiagnosis{}
+		supporting := make([]cachedModelAvailabilityAccountCooldown, 0, len(accounts))
+		now := time.Now()
 		for i := range accounts {
 			diag.HasAccountsInPool = true
 			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
@@ -90,13 +95,27 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 				supported = accounts[i].IsModelSupported(requestedModel)
 			}
 			if supported {
-				diag.addSupported(ctx, &accounts[i], requestedModel)
+				diag.HasModelSupport = true
+				if !accountCanRecoverCapacity(&accounts[i]) {
+					continue
+				}
+				candidate := modelAvailabilityCandidate(ctx, &accounts[i], requestedModel, now)
+				canonicalModel := canonicalOpenAIAccountSchedulingModel(&accounts[i], requestedModel)
+				candidate.transientModelKey = openAIAccountModelTransientModel(canonicalModel)
+				supporting = append(supporting, candidate)
 			}
 		}
-		return diag, true
+		return modelAvailabilityDiagnosisSnapshot{
+			diagnosis:          diag,
+			supportingAccounts: supporting,
+			liveCooldowns:      true,
+		}, true
 	})
-	if len(snapshot.candidates) == 0 || s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
-		return snapshot.ModelAvailabilityDiagnosis
+	// Evaluate persisted and in-memory transient cooldowns live on every call so
+	// short 10s/45s transient blocks and recordSuccess() recoveries are reflected
+	// immediately instead of freezing for the 5s DB diagnosis cache TTL.
+	if len(snapshot.supportingAccounts) == 0 || s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
+		return snapshot.diagnosis
 	}
-	return snapshot.forRequest(s.withOpenAIProfitControlGate(ctx, groupID), DownstreamRetryAfterMaxSeconds(s.cfg))
+	return snapshot.resolve(s.withOpenAIProfitControlGate(ctx, groupID), time.Now(), DownstreamRetryAfterMaxSeconds(s.cfg), s.openAIAccountModelTransientRemainingByKey)
 }
